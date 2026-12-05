@@ -2,8 +2,7 @@
 //! Displays ONLY user-pinned applications and dynamically running Wayland apps.
 
 use crate::draw::{
-    draw_launcher_emblem, draw_plus_icon, fill_circle, fill_rounded_rect, stroke_circle,
-    stroke_line, Rect,
+    draw_launcher_emblem, fill_circle, fill_rounded_rect, stroke_circle, stroke_line, Rect,
 };
 use crate::status_ring::draw_status_ring;
 use crate::text::TextEngine;
@@ -170,8 +169,14 @@ pub fn render_dock(
         )
     };
 
-    // 1. Top `system status module` ring
+    // 1. Top `system status module` ring (Clock when closed -> Power button when Control Center is open)
     let status_rect = node_rect(status_node, dock_bounds.x, dock_bounds.y);
+    let cc_open = state.active_panel == ActivePanel::ControlCenter;
+    let status_hit = if cc_open {
+        HitTarget::PowerAction
+    } else {
+        HitTarget::ToggleControlCenter
+    };
     draw_status_ring(
         pixmap,
         text,
@@ -179,10 +184,11 @@ pub fn render_dock(
         &state.snapshot,
         status_rect,
         scale,
-        state.active_panel == ActivePanel::ControlCenter,
-        state.hovered == Some(HitTarget::ToggleControlCenter),
+        cc_open,
+        state.hovered == Some(status_hit),
+        state.power_confirm_armed,
     );
-    hits.push((status_rect, HitTarget::ToggleControlCenter));
+    hits.push((status_rect, status_hit));
 
     // 2. Dynamic Dock items (user-pinned and live running apps only)
     let fav_group_layout = tree.layout(fav_group).unwrap();
@@ -194,9 +200,7 @@ pub fn render_dock(
         let rect = node_rect(node, gx, gy);
         let (cx, cy) = rect.center();
         let r = rect.w * 0.5;
-        let item_hovered = state.hovered == Some(HitTarget::DockItem(idx));
-        let pin_hovered = state.hovered == Some(HitTarget::ToggleDockPin(idx));
-        let is_hovered = item_hovered || pin_hovered;
+        let is_hovered = state.hovered == Some(HitTarget::DockItem(idx));
         let is_running = !item.running_handles.is_empty();
 
         fill_circle(
@@ -258,7 +262,7 @@ pub fn render_dock(
         }
 
         // Subtle bottom-right anchor dot for user-pinned apps.
-        if item.pinned && !is_hovered {
+        if item.pinned {
             fill_circle(
                 pixmap,
                 cx + r * 0.68,
@@ -269,59 +273,6 @@ pub fn render_dock(
         }
 
         hits.push((rect, HitTarget::DockItem(idx)));
-
-        // Top-right corner badge to pin a running app or unpin a pinned app on hover.
-        let pin_sz = 18.0 * scale;
-        let pin_rect = Rect::new(
-            cx + r * 0.52 - pin_sz * 0.5,
-            cy - r * 0.52 - pin_sz * 0.5,
-            pin_sz,
-            pin_sz,
-        );
-        if is_hovered {
-            fill_circle(
-                pixmap,
-                pin_rect.center().0,
-                pin_rect.center().1,
-                pin_sz * 0.5,
-                if pin_hovered {
-                    if item.pinned {
-                        theme.danger_border
-                    } else {
-                        theme.accent_teal
-                    }
-                } else {
-                    Rgba(16, 22, 26, 235)
-                },
-            );
-            stroke_circle(
-                pixmap,
-                pin_rect.center().0,
-                pin_rect.center().1,
-                pin_sz * 0.5 - 0.6,
-                1.1,
-                if item.pinned {
-                    theme.danger_border
-                } else {
-                    theme.accent_teal
-                },
-            );
-            if item.pinned {
-                let (px, py) = pin_rect.center();
-                let d = 3.2 * scale;
-                stroke_line(pixmap, px - d, py - d, px + d, py + d, 1.5, theme.text_primary);
-                stroke_line(pixmap, px + d, py - d, px - d, py + d, 1.5, theme.text_primary);
-            } else {
-                draw_plus_icon(
-                    pixmap,
-                    pin_rect.center().0,
-                    pin_rect.center().1,
-                    pin_sz * 0.72,
-                    theme.text_primary,
-                );
-            }
-        }
-        hits.push((pin_rect, HitTarget::ToggleDockPin(idx)));
     }
 
     // 3. Bottom Applications launcher circle

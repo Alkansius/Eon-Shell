@@ -4,13 +4,14 @@
 //! - Bottom-right dashed segments (`#A8B540`): Devices (BT, camera, microphone)
 //! - Center readout: live `HH:MM` + keyboard layout (`En`)
 
-use crate::draw::{fill_circle, stroke_arc, Rect};
+use crate::draw::{draw_power_icon, fill_circle, stroke_arc, Rect};
 use crate::text::TextEngine;
 use eon_services::SystemSnapshot;
 use eon_theme::{Rgba, Theme};
 use tiny_skia::Pixmap;
 
-/// Draws the segmented ring status indicator inside `bounds` and returns nothing.
+/// Draws the segmented ring status indicator inside `bounds`.
+/// When `is_open` (Control Center open), the center clock transforms into a Shutdown button.
 pub fn draw_status_ring(
     pixmap: &mut Pixmap,
     text: &mut TextEngine,
@@ -20,6 +21,7 @@ pub fn draw_status_ring(
     scale: f32,
     is_open: bool,
     hovered: bool,
+    power_confirm_armed: bool,
 ) {
     let (cx, cy) = bounds.center();
     let sw = theme.ring_stroke_width * scale;
@@ -32,8 +34,12 @@ pub fn draw_status_ring(
             cx,
             cy,
             radius - sw * 0.3,
-            if is_open {
-                theme.accent_teal.with_alpha(52)
+            if is_open && power_confirm_armed {
+                theme.danger_fill
+            } else if is_open && hovered {
+                theme.danger_fill.with_alpha(150)
+            } else if is_open {
+                Rgba(224, 92, 116, 40)
             } else {
                 Rgba(255, 255, 255, 22)
             },
@@ -99,32 +105,40 @@ pub fn draw_status_ring(
         );
     }
 
-    // 4. Center live time + keyboard layout (preserved even when Control Center opens
-    //    so double-clicking the clock never triggers accidental shutdown).
-    let time_size = 16.5 * scale;
-    let lang_size = 11.5 * scale;
-    let text_w = bounds.w - sw * 2.2;
-    let text_x = bounds.x + sw * 1.1;
-    text.draw_text(
-        pixmap,
-        &snap.time_hhmm,
-        text_x,
-        cy - time_size * 0.96,
-        text_w,
-        time_size,
-        true,
-        true,
-        theme.text_primary,
-    );
-    text.draw_text(
-        pixmap,
-        &snap.keyboard_layout,
-        text_x,
-        cy + lang_size * 0.25,
-        text_w,
-        lang_size,
-        false,
-        true,
-        theme.text_secondary,
-    );
+    // 4. Center: Shutdown / Power icon when Control Center is open, live clock when closed.
+    if is_open {
+        let icon_color = if power_confirm_armed || hovered {
+            theme.ring_privacy_alert
+        } else {
+            theme.text_primary
+        };
+        draw_power_icon(pixmap, cx, cy, bounds.w * 0.42, icon_color);
+    } else {
+        let time_size = 16.5 * scale;
+        let lang_size = 11.5 * scale;
+        let text_w = bounds.w - sw * 2.2;
+        let text_x = bounds.x + sw * 1.1;
+        text.draw_text(
+            pixmap,
+            &snap.time_hhmm,
+            text_x,
+            cy - time_size * 0.96,
+            text_w,
+            time_size,
+            true,
+            true,
+            theme.text_primary,
+        );
+        text.draw_text(
+            pixmap,
+            &snap.keyboard_layout,
+            text_x,
+            cy + lang_size * 0.25,
+            text_w,
+            lang_size,
+            false,
+            true,
+            theme.text_secondary,
+        );
+    }
 }

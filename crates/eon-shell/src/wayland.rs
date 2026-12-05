@@ -226,6 +226,9 @@ impl EonApp {
                 log::info!("Switched active panel to {panel:?}");
                 self.sync_surface_size();
             }
+            ShellAction::ContextMenuChanged => {
+                self.sync_surface_size();
+            }
             ShellAction::LaunchAppEntry(app) => {
                 log::info!("Launching application: {} ({})", app.name, app.exec);
                 if let Err(e) = launch_app_entry(&app) {
@@ -246,12 +249,14 @@ impl EonApp {
                         t.handle.activate(seat);
                     }
                 }
+                self.sync_surface_size();
             }
             ShellAction::SavePinnedApps(apps) => {
                 log::info!("Saving {} pinned Dock app(s)", apps.len());
                 if let Err(e) = save_pinned_apps(&apps) {
                     log::warn!("Failed to save dock config: {e}");
                 }
+                self.sync_surface_size();
             }
             ShellAction::ToggleChanged(idx, on) => {
                 log::info!("Quick toggle #{idx} -> {on}");
@@ -766,10 +771,16 @@ impl PointerHandler for EonApp {
         for event in events {
             if self.is_bg_surface(&event.surface) {
                 if matches!(event.kind, PointerEventKind::Press { button, .. } if button == BTN_LEFT)
-                    && self.shell.active_panel != ActivePanel::DockOnly
                 {
-                    self.shell.set_panel(ActivePanel::DockOnly);
-                    self.sync_surface_size();
+                    let mut changed = self.shell.context_menu.take().is_some();
+                    if self.shell.active_panel != ActivePanel::DockOnly {
+                        self.shell.set_panel(ActivePanel::DockOnly);
+                        changed = true;
+                    }
+                    if changed {
+                        self.shell.dirty = true;
+                        self.sync_surface_size();
+                    }
                 }
                 continue;
             }

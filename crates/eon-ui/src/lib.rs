@@ -11,12 +11,12 @@ pub mod text;
 use app_menu::render_app_menu;
 use control_center::render_control_center;
 use dock::render_dock;
-use draw::Rect;
+use draw::{draw_check_icon, draw_plus_icon, fill_rounded_rect, stroke_rounded_rect, Rect};
 use eon_services::{
     AppEntry, AudioStatus, DbusStatus, NotificationItem, NotificationStore, PinnedApp,
     SystemSnapshot,
 };
-use eon_theme::Theme;
+use eon_theme::{Rgba, Theme};
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::Instant;
@@ -63,9 +63,9 @@ pub enum HitTarget {
     ToggleControlCenter,
     ToggleAppMenu,
     DockItem(usize),
-    ToggleDockPin(usize),
     LaunchApp(usize),
-    ToggleAppPin(usize),
+    ContextMenuPrimary,
+    ContextMenuPin,
     QuickToggle(usize),
     BrightnessSlider(Rect),
     VolumeSlider(Rect),
@@ -77,10 +77,26 @@ pub enum HitTarget {
     SearchBar,
 }
 
+/// Target item for a floating right-click context menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextMenuTarget {
+    AppMenuItem(usize),
+    DockItem(usize),
+}
+
+/// Floating context menu state triggered by right-clicking an app or Dock icon.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContextMenuState {
+    pub target: ContextMenuTarget,
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+}
+
 /// Action emitted back to the Wayland host loop after a click, drag, or pin action.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShellAction {
     PanelChanged(ActivePanel),
+    ContextMenuChanged,
     LaunchAppEntry(AppEntry),
     ActivateToplevel(u64),
     SavePinnedApps(Vec<PinnedApp>),
@@ -103,6 +119,7 @@ pub struct ShellState {
     anim_from: f32,
     anim_target: f32,
     anim_start: Option<Instant>,
+    pub context_menu: Option<ContextMenuState>,
     pub snapshot: SystemSnapshot,
     pub apps: Vec<AppEntry>,
     pub pinned_apps: Vec<PinnedApp>,
@@ -139,6 +156,7 @@ impl ShellState {
             anim_from: settled,
             anim_target: settled,
             anim_start: None,
+            context_menu: None,
             snapshot,
             apps,
             pinned_apps,
@@ -169,6 +187,7 @@ impl ShellState {
 
     /// Initiates a smooth 220ms `ease-out cubic` transition to `next`.
     pub fn set_panel(&mut self, next: ActivePanel) {
+        self.context_menu = None;
         if next == self.active_panel && !self.is_animating() {
             return;
         }
@@ -506,7 +525,13 @@ impl ShellRenderer {
         let h = height.max(320);
         let scale = Theme::scale_for_height(h);
         let base_w = match state.effective_panel() {
-            ActivePanel::DockOnly => Theme::DOCK_WIDTH,
+            ActivePanel::DockOnly => {
+                if state.context_menu.is_some() {
+                    Theme::DOCK_WIDTH + 190.0
+                } else {
+                    Theme::DOCK_WIDTH
+                }
+            }
             ActivePanel::ControlCenter => Theme::CONTROL_TOTAL_WIDTH,
             ActivePanel::AppMenu => Theme::APPS_TOTAL_WIDTH,
         };
@@ -524,10 +549,12 @@ impl ShellRenderer {
         let fw = w as f32;
         let fh = h as f32;
         let p = state.anim_progress.clamp(0.0, 1.0);
+        let mut dock_x = 0.0_f32;
+        let mut dock_w = (Theme::DOCK_WIDTH * scale).min(fw);
 
         match state.effective_panel() {
             ActivePanel::DockOnly => {
-                let dock_rect = Rect::new(0.0, 0.0, fw, fh);
+                let dock_rect = Rect::new(0.0, 0.0, dock_w, fh);
                 render_dock(
                     &mut pixmap,
                     &mut self.text,
@@ -539,11 +566,12 @@ impl ShellRenderer {
                 );
             }
             ActivePanel::ControlCenter => {
-                let dock_w = (Theme::DOCK_WIDTH * scale).min(fw * 0.35);
+                dock_w = (Theme::DOCK_WIDTH * scale).min(fw * 0.35);
                 let full_drawer_w = (fw - dock_w).max(200.0);
                 let slide_x = full_drawer_w * (p - 1.0);
+                dock_x = slide_x + full_drawer_w;
                 let drawer_rect = Rect::new(slide_x, 0.0, full_drawer_w, fh);
-                let dock_rect = Rect::new(slide_x + full_drawer_w, 0.0, dock_w, fh);
+                let dock_rect = Rect::new(dock_x, 0.0, dock_w, fh);
 
                 render_control_center(
                     &mut pixmap,
@@ -565,7 +593,7 @@ impl ShellRenderer {
                 );
             }
             ActivePanel::AppMenu => {
-                let dock_w = (Theme::DOCK_WIDTH * scale).min(fw * 0.35);
+                dock_w = (Theme::DOCK_WIDTH * scale).min(fw * 0.35);
                 let full_drawer_w = (fw - dock_w).max(200.0);
                 let dock_rect = Rect::new(0.0, 0.0, dock_w, fh);
                 let drawer_x = dock_w - full_drawer_w * (1.0 - p);
@@ -605,6 +633,22 @@ impl ShellRenderer {
             }
         }
 
+        if let Some(menu) = state.context_menu {
+            render_context_menu(
+                &mut pixmap,
+                &mut self.text,
+                &self.theme,
+                state,
+                menu,
+                dock_x,
+                dock_w,
+                fw,
+                fh,
+                scale,
+                &mut self.hit_regions,
+            );
+        }
+
         pixmap
     }
 
@@ -622,7 +666,57 @@ impl ShellRenderer {
 
     /// Dispatches a left pointer click at `(x, y)` against the latest hit map.
     pub fn handle_click(&self, state: &mut ShellState, x: f32, y: f32) -> Option<ShellAction> {
-        let target = self.hit_test(x, y)?;
+        let hit = self.hit_test(x, y);
+
+        if let Some(menu) = state.context_menu {
+            state.context_menu = None;
+            state.dirty = true;
+            return match hit {
+                Some(HitTarget::ContextMenuPin) => match menu.target {
+                    ContextMenuTarget::AppMenuItem(idx) => state
+                        .toggle_pin_app_entry(idx)
+                        .map(ShellAction::SavePinnedApps)
+                        .or(Some(ShellAction::ContextMenuChanged)),
+                    ContextMenuTarget::DockItem(idx) => state
+                        .toggle_pin_dock_item(idx)
+                        .map(ShellAction::SavePinnedApps)
+                        .or(Some(ShellAction::ContextMenuChanged)),
+                },
+                Some(HitTarget::ContextMenuPrimary) => match menu.target {
+                    ContextMenuTarget::AppMenuItem(idx) => {
+                        let Some(app) = state.apps.get(idx).cloned() else {
+                            return Some(ShellAction::ContextMenuChanged);
+                        };
+                        state.set_panel(ActivePanel::DockOnly);
+                        Some(ShellAction::LaunchAppEntry(app))
+                    }
+                    ContextMenuTarget::DockItem(idx) => {
+                        let items = state.dock_items();
+                        let Some(item) = items.get(idx).cloned() else {
+                            return Some(ShellAction::ContextMenuChanged);
+                        };
+                        if let Some(&handle_id) = item.running_handles.first() {
+                            Some(ShellAction::ActivateToplevel(handle_id))
+                        } else if let Some(exec) = item.exec {
+                            Some(ShellAction::LaunchAppEntry(AppEntry {
+                                name: item.name,
+                                exec,
+                                desktop_id: item.app_id,
+                                terminal: item.terminal,
+                                icon_name: String::new(),
+                                badge_text: item.badge_text,
+                                accent_rgb: item.accent_rgb,
+                            }))
+                        } else {
+                            Some(ShellAction::ContextMenuChanged)
+                        }
+                    }
+                },
+                _ => Some(ShellAction::ContextMenuChanged),
+            };
+        }
+
+        let target = hit?;
         if target != HitTarget::PowerAction {
             state.power_confirm_armed = false;
         }
@@ -664,17 +758,12 @@ impl ShellRenderer {
                     })
                 }
             }
-            HitTarget::ToggleDockPin(idx) => state
-                .toggle_pin_dock_item(idx)
-                .map(ShellAction::SavePinnedApps),
             HitTarget::LaunchApp(idx) => {
                 let app = state.apps.get(idx)?.clone();
                 state.set_panel(ActivePanel::DockOnly);
                 Some(ShellAction::LaunchAppEntry(app))
             }
-            HitTarget::ToggleAppPin(idx) => state
-                .toggle_pin_app_entry(idx)
-                .map(ShellAction::SavePinnedApps),
+            HitTarget::ContextMenuPrimary | HitTarget::ContextMenuPin => None,
             HitTarget::QuickToggle(idx) => {
                 let available = match idx {
                     0 => state.snapshot.wifi_available,
@@ -735,17 +824,36 @@ impl ShellRenderer {
         }
     }
 
-    /// Dispatches a right pointer click at `(x, y)` to pin/unpin apps directly.
+    /// Dispatches a right pointer click at `(x, y)` to open/close the context menu.
     pub fn handle_right_click(&self, state: &mut ShellState, x: f32, y: f32) -> Option<ShellAction> {
-        let target = self.hit_test(x, y)?;
+        let target = self.hit_test(x, y);
         match target {
-            HitTarget::DockItem(idx) | HitTarget::ToggleDockPin(idx) => state
-                .toggle_pin_dock_item(idx)
-                .map(ShellAction::SavePinnedApps),
-            HitTarget::LaunchApp(idx) | HitTarget::ToggleAppPin(idx) => state
-                .toggle_pin_app_entry(idx)
-                .map(ShellAction::SavePinnedApps),
-            _ => None,
+            Some(HitTarget::LaunchApp(idx)) => {
+                state.context_menu = Some(ContextMenuState {
+                    target: ContextMenuTarget::AppMenuItem(idx),
+                    anchor_x: x,
+                    anchor_y: y,
+                });
+                state.dirty = true;
+                Some(ShellAction::ContextMenuChanged)
+            }
+            Some(HitTarget::DockItem(idx)) => {
+                state.context_menu = Some(ContextMenuState {
+                    target: ContextMenuTarget::DockItem(idx),
+                    anchor_x: x,
+                    anchor_y: y,
+                });
+                state.dirty = true;
+                Some(ShellAction::ContextMenuChanged)
+            }
+            _ => {
+                if state.context_menu.take().is_some() {
+                    state.dirty = true;
+                    Some(ShellAction::ContextMenuChanged)
+                } else {
+                    None
+                }
+            }
         }
     }
 
@@ -756,6 +864,140 @@ impl ShellRenderer {
             .find(|(rect, _)| rect.contains(x, y))
             .map(|(_, target)| *target)
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_context_menu(
+    pixmap: &mut Pixmap,
+    text: &mut TextEngine,
+    theme: &Theme,
+    state: &ShellState,
+    menu: ContextMenuState,
+    dock_x: f32,
+    dock_w: f32,
+    fw: f32,
+    fh: f32,
+    scale: f32,
+    hits: &mut Vec<(Rect, HitTarget)>,
+) {
+    let (primary_label, is_pinned) = match menu.target {
+        ContextMenuTarget::AppMenuItem(idx) => {
+            let Some(app) = state.apps.get(idx) else {
+                return;
+            };
+            ("Open", state.is_app_pinned(app))
+        }
+        ContextMenuTarget::DockItem(idx) => {
+            let items = state.dock_items();
+            let Some(item) = items.get(idx) else {
+                return;
+            };
+            let primary = if item.running_handles.is_empty() {
+                "Open"
+            } else {
+                "Focus"
+            };
+            (primary, item.pinned)
+        }
+    };
+
+    let menu_w = 176.0 * scale;
+    let menu_h = 82.0 * scale;
+    let radius = 10.0 * scale;
+
+    let raw_x = match menu.target {
+        ContextMenuTarget::DockItem(_) => {
+            let right_side = dock_x + dock_w + 8.0 * scale;
+            if right_side + menu_w + 8.0 * scale <= fw {
+                right_side
+            } else {
+                (dock_x - menu_w - 8.0 * scale).max(8.0 * scale)
+            }
+        }
+        ContextMenuTarget::AppMenuItem(_) => menu.anchor_x,
+    };
+    let min_x = match menu.target {
+        ContextMenuTarget::AppMenuItem(_) => dock_w + 8.0 * scale,
+        ContextMenuTarget::DockItem(_) => 8.0 * scale,
+    };
+    let max_x = (fw - menu_w - 8.0 * scale).max(min_x);
+    let menu_x = raw_x.clamp(min_x, max_x);
+    let max_y = (fh - menu_h - 12.0 * scale).max(12.0 * scale);
+    let menu_y = menu.anchor_y.clamp(12.0 * scale, max_y);
+
+    let card = Rect::new(menu_x, menu_y, menu_w, menu_h);
+    fill_rounded_rect(pixmap, card, [radius; 4], Rgba(18, 25, 31, 244));
+    stroke_rounded_rect(
+        pixmap,
+        card,
+        [radius; 4],
+        1.2,
+        theme.accent_teal.with_alpha(150),
+    );
+
+    let row_pad = 6.0 * scale;
+    let row_h = 33.0 * scale;
+    let row1 = Rect::new(menu_x + row_pad, menu_y + row_pad, menu_w - row_pad * 2.0, row_h);
+    let row2 = Rect::new(
+        menu_x + row_pad,
+        menu_y + row_pad + row_h + 4.0 * scale,
+        menu_w - row_pad * 2.0,
+        row_h,
+    );
+
+    let primary_hovered = state.hovered == Some(HitTarget::ContextMenuPrimary);
+    if primary_hovered {
+        fill_rounded_rect(pixmap, row1, [7.0 * scale; 4], theme.pill_active_fill);
+    }
+    text.draw_text(
+        pixmap,
+        primary_label,
+        row1.x + 28.0 * scale,
+        row1.y + 8.0 * scale,
+        row1.w - 34.0 * scale,
+        13.5 * scale,
+        true,
+        false,
+        theme.text_primary,
+    );
+    hits.push((row1, HitTarget::ContextMenuPrimary));
+
+    let pin_hovered = state.hovered == Some(HitTarget::ContextMenuPin);
+    if pin_hovered {
+        fill_rounded_rect(
+            pixmap,
+            row2,
+            [7.0 * scale; 4],
+            if is_pinned {
+                theme.danger_fill
+            } else {
+                theme.pill_active_fill
+            },
+        );
+    }
+    let icon_cx = row2.x + 14.0 * scale;
+    let icon_cy = row2.center().1;
+    if is_pinned {
+        draw_check_icon(pixmap, icon_cx, icon_cy, 15.0 * scale, theme.accent_teal);
+    } else {
+        draw_plus_icon(pixmap, icon_cx, icon_cy, 15.0 * scale, theme.accent_teal);
+    }
+    text.draw_text(
+        pixmap,
+        if is_pinned {
+            "Unpin from Dock"
+        } else {
+            "Pin to Dock"
+        },
+        row2.x + 28.0 * scale,
+        row2.y + 8.0 * scale,
+        row2.w - 34.0 * scale,
+        13.5 * scale,
+        true,
+        false,
+        theme.text_primary,
+    );
+    hits.push((row2, HitTarget::ContextMenuPin));
 }
 
 #[cfg(test)]
@@ -870,6 +1112,81 @@ mod tests {
     }
 
     #[test]
+    fn right_click_opens_context_menu_and_pins_app_to_dock() {
+        let mut renderer = ShellRenderer::new(Theme::eon_dark());
+        let mut state = sample_state(ActivePanel::AppMenu);
+        let (w, h) = renderer.preferred_size(&state, 1080);
+        let _ = renderer.render(&state, w, h);
+
+        let app_rect = renderer
+            .hit_regions
+            .iter()
+            .find(|(_, t)| *t == HitTarget::LaunchApp(0))
+            .map(|(r, _)| *r)
+            .expect("app tile hit region");
+
+        let opened = renderer.handle_right_click(&mut state, app_rect.center().0, app_rect.center().1);
+        assert_eq!(opened, Some(ShellAction::ContextMenuChanged));
+        assert!(matches!(
+            state.context_menu,
+            Some(ContextMenuState {
+                target: ContextMenuTarget::AppMenuItem(0),
+                ..
+            })
+        ));
+
+        let _ = renderer.render(&state, w, h);
+        let pin_rect = renderer
+            .hit_regions
+            .iter()
+            .find(|(_, t)| *t == HitTarget::ContextMenuPin)
+            .map(|(r, _)| *r)
+            .expect("Pin to Dock item hit region");
+
+        let saved = renderer.handle_click(&mut state, pin_rect.center().0, pin_rect.center().1);
+        assert!(matches!(saved, Some(ShellAction::SavePinnedApps(ref list)) if list.len() == 1));
+        assert!(state.context_menu.is_none());
+        assert_eq!(state.dock_items().len(), 1);
+
+        // Switching back to DockOnly and right-clicking Dock item expands surface width & unpins cleanly.
+        state.active_panel = ActivePanel::DockOnly;
+        state.visual_panel = ActivePanel::DockOnly;
+        state.anim_progress = 0.0;
+        let (dock_w, _) = renderer.preferred_size(&state, 1080);
+        let _ = renderer.render(&state, dock_w, 1080);
+
+        let dock_item_rect = renderer
+            .hit_regions
+            .iter()
+            .find(|(_, t)| *t == HitTarget::DockItem(0))
+            .map(|(r, _)| *r)
+            .expect("dock item hit region");
+
+        let dock_menu = renderer.handle_right_click(
+            &mut state,
+            dock_item_rect.center().0,
+            dock_item_rect.center().1,
+        );
+        assert_eq!(dock_menu, Some(ShellAction::ContextMenuChanged));
+        let (expanded_w, _) = renderer.preferred_size(&state, 1080);
+        assert!(expanded_w > dock_w);
+
+        let _ = renderer.render(&state, expanded_w, 1080);
+        let unpin_rect = renderer
+            .hit_regions
+            .iter()
+            .find(|(_, t)| *t == HitTarget::ContextMenuPin)
+            .map(|(r, _)| *r)
+            .expect("Unpin from Dock item hit region");
+
+        let removed =
+            renderer.handle_click(&mut state, unpin_rect.center().0, unpin_rect.center().1);
+        assert!(matches!(removed, Some(ShellAction::SavePinnedApps(ref list)) if list.is_empty()));
+        assert!(state.dock_items().is_empty());
+        assert_eq!(renderer.preferred_size(&state, 1080).0, dock_w);
+    }
+
+    #[test]
     fn renders_notifications_and_handles_dismiss_and_clear() {
         let mut renderer = ShellRenderer::new(Theme::eon_dark());
         let mut state = sample_state(ActivePanel::ControlCenter);
@@ -900,5 +1217,34 @@ mod tests {
         let cleared = renderer.handle_click(&mut state, cx, cy);
         assert_eq!(cleared, Some(ShellAction::ClearNotifications));
         assert!(state.notifications.items.is_empty());
+    }
+
+    #[test]
+    fn dock_ring_clock_becomes_shutdown_button_when_control_center_opens() {
+        let mut renderer = ShellRenderer::new(Theme::eon_dark());
+        let mut state = sample_state(ActivePanel::ControlCenter);
+        let (w, h) = renderer.preferred_size(&state, 1080);
+        let _ = renderer.render(&state, w, h);
+
+        let power_rect = renderer
+            .hit_regions
+            .iter()
+            .find(|(_, t)| *t == HitTarget::PowerAction)
+            .map(|(r, _)| *r)
+            .expect("PowerAction in Dock ring when ControlCenter is open");
+        assert!(power_rect.x > 400.0);
+
+        let armed = renderer.handle_click(&mut state, power_rect.center().0, power_rect.center().1);
+        assert_eq!(armed, Some(ShellAction::PowerPrompted));
+        assert!(state.power_confirm_armed);
+
+        let close_rect = renderer
+            .hit_regions
+            .iter()
+            .find(|(_, t)| *t == HitTarget::ToggleControlCenter)
+            .map(|(r, _)| *r)
+            .expect("collapse chevron in ControlCenter header");
+        let closed = renderer.handle_click(&mut state, close_rect.center().0, close_rect.center().1);
+        assert_eq!(closed, Some(ShellAction::PanelChanged(ActivePanel::DockOnly)));
     }
 }

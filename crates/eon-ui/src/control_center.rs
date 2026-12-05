@@ -2,8 +2,8 @@
 
 use crate::draw::{
     draw_battery_icon, draw_bluetooth_icon, draw_dnd_icon, draw_night_light_icon,
-    draw_perf_icon, draw_power_icon, draw_reboot_icon, draw_volume_icon, draw_wifi_icon,
-    fill_circle, fill_rounded_rect, stroke_circle, stroke_line, stroke_rounded_rect, Rect,
+    draw_perf_icon, draw_reboot_icon, draw_volume_icon, draw_wifi_icon, fill_circle,
+    fill_rounded_rect, stroke_circle, stroke_line, stroke_rounded_rect, Rect,
 };
 use crate::text::TextEngine;
 use crate::{HitTarget, ShellState};
@@ -55,11 +55,11 @@ pub fn render_control_center(
         theme.text_secondary,
     );
 
-    // Compact status indicators aligned neatly at the header top-right (non-overlapping).
+    // Compact status indicators + collapse button aligned neatly at the header top-right.
     let status_cy = header_rect.y + 28.0 * scale;
     draw_wifi_icon(
         pixmap,
-        header_rect.x + w - 88.0 * scale,
+        header_rect.x + w - 116.0 * scale,
         status_cy,
         20.0 * scale,
         if state.snapshot.wifi_available && state.toggles[0] {
@@ -70,7 +70,7 @@ pub fn render_control_center(
     );
     draw_bluetooth_icon(
         pixmap,
-        header_rect.x + w - 58.0 * scale,
+        header_rect.x + w - 86.0 * scale,
         status_cy,
         20.0 * scale,
         if state.snapshot.bluetooth_available && state.toggles[1] {
@@ -81,18 +81,54 @@ pub fn render_control_center(
     );
     draw_battery_icon(
         pixmap,
-        header_rect.x + w - 26.0 * scale,
+        header_rect.x + w - 54.0 * scale,
         status_cy,
         22.0 * scale,
         state.snapshot.battery.percent,
         theme.text_secondary,
     );
 
-    // Reboot & Power action pills directly below the clock.
+    let close_sz = 26.0 * scale;
+    let close_rect = Rect::new(
+        header_rect.x + w - 12.0 * scale - close_sz,
+        status_cy - close_sz * 0.5,
+        close_sz,
+        close_sz,
+    );
+    let close_hovered = state.hovered == Some(HitTarget::ToggleControlCenter);
+    fill_circle(
+        pixmap,
+        close_rect.center().0,
+        close_rect.center().1,
+        close_sz * 0.5,
+        if close_hovered {
+            theme.pill_active_fill
+        } else {
+            Rgba(255, 255, 255, 18)
+        },
+    );
+    stroke_circle(
+        pixmap,
+        close_rect.center().0,
+        close_rect.center().1,
+        close_sz * 0.5 - 0.6,
+        1.0,
+        if close_hovered {
+            theme.accent_teal
+        } else {
+            theme.accent_teal.with_alpha(90)
+        },
+    );
+    let (ccx, ccy) = close_rect.center();
+    let arm = 4.2 * scale;
+    stroke_line(pixmap, ccx + arm * 0.45, ccy - arm, ccx - arm * 0.55, ccy, 1.8, theme.text_primary);
+    stroke_line(pixmap, ccx - arm * 0.55, ccy, ccx + arm * 0.45, ccy + arm, 1.8, theme.text_primary);
+    hits.push((close_rect, HitTarget::ToggleControlCenter));
+
+    // Restart pill directly below the clock (Shutdown lives in the Dock status ring while open).
     let btn_y = header_rect.y + 56.0 * scale;
     let btn_h = 32.0 * scale;
     let reboot_rect = Rect::new(header_rect.x + 15.0 * scale, btn_y, 112.0 * scale, btn_h);
-    let power_rect = Rect::new(header_rect.x + 137.0 * scale, btn_y, 122.0 * scale, btn_h);
     draw_header_action_pill(
         pixmap,
         text,
@@ -102,25 +138,8 @@ pub fn render_control_center(
         state.hovered == Some(HitTarget::RebootAction),
         theme,
         scale,
-        true,
-    );
-    draw_header_action_pill(
-        pixmap,
-        text,
-        power_rect,
-        if state.power_confirm_armed {
-            "Confirm"
-        } else {
-            "Power off"
-        },
-        state.power_confirm_armed,
-        state.hovered == Some(HitTarget::PowerAction),
-        theme,
-        scale,
-        false,
     );
     hits.push((reboot_rect, HitTarget::RebootAction));
-    hits.push((power_rect, HitTarget::PowerAction));
 
     // 2. "Control center" label + card
     let cc_label_y = header_rect.y + header_rect.h + 10.0 * scale;
@@ -622,7 +641,6 @@ fn draw_header_action_pill(
     hovered: bool,
     theme: &Theme,
     scale: f32,
-    is_reboot: bool,
 ) {
     let radius = rect.h * 0.5;
     let fill = if armed {
@@ -648,11 +666,7 @@ fn draw_header_action_pill(
     } else {
         theme.text_primary
     };
-    if is_reboot {
-        draw_reboot_icon(pixmap, icon_x, icon_y, 15.0 * scale, icon_col);
-    } else {
-        draw_power_icon(pixmap, icon_x, icon_y, 15.0 * scale, icon_col);
-    }
+    draw_reboot_icon(pixmap, icon_x, icon_y, 15.0 * scale, icon_col);
     text.draw_text(
         pixmap,
         label,
