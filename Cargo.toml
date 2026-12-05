@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/eon-theme",
+    "crates/eon-services",
+    "crates/eon-ui",
+    "crates/eon-shell",
+    "crates/eon-session",
+    "crates/eon-greeter",
+    "crates/eon-wm",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+tiny-skia = { version = "0.11.4", features = ["std", "simd", "png-format"] }
+cosmic-text = "0.12.1"
+taffy = "0.7.7"
+smithay-client-toolkit = { version = "0.19.2", default-features = false, features = ["calloop"] }
+calloop = "0.13"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+zbus = { version = "5.1.1", default-features = false, features = ["async-io", "blocking-api"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+log = "0.4"
+env_logger = "0.11"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

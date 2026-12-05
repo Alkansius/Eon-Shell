@@ -1,0 +1,6 @@
+[Unit]
+Description=Eon-Shell Wayland Session
+BindsTo=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target
+Requires=eon-shell.service

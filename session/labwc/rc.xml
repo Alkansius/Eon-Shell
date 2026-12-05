@@ -1,0 +1,43 @@
+<?xml version="1.0"?>
+<!-- Minimal borderless Labwc config for testing Eon-Shell as a nested Wayland session
+     without wide system titlebars. -->
+<labwc_config>
+  <core>
+    <decoration>server</decoration>
+    <gap>0</gap>
+  </core>
+
+  <theme>
+    <cornerRadius>10</cornerRadius>
+    <keepBorder>no</keepBorder>
+  </theme>
+
+  <windowRules>
+    <windowRule identifier="*" serverDecoration="no" />
+  </windowRules>
+
+  <mouse>
+    <default />
+    <context name="Frame">
+      <mousebind button="W-Left" action="Drag">
+        <action name="Move" />
+      </mousebind>
+      <mousebind button="W-Right" action="Drag">
+        <action name="Resize" />
+      </mousebind>
+    </context>
+  </mouse>
+
+  <keyboard>
+    <default />
+    <keybind key="W-q">
+      <action name="Close" />
+    </keybind>
+    <keybind key="W-f">
+      <action name="ToggleMaximize" />
+    </keybind>
+    <keybind key="W-Return">
+      <action name="Execute" command="x-terminal-emulator" />
+    </keybind>
+  </keyboard>
+</labwc_config>

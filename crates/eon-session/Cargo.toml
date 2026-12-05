@@ -1,0 +1,9 @@
+[package]
+name = "eon-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+log.workspace = true
+env_logger.workspace = true

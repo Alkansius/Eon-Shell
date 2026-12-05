@@ -1,0 +1,15 @@
+[package]
+name = "eon-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eon-theme = { path = "../eon-theme" }
+eon-services = { path = "../eon-services" }
+eon-ui = { path = "../eon-ui" }
+smithay-client-toolkit.workspace = true
+calloop.workspace = true
+tiny-skia.workspace = true
+log.workspace = true
+env_logger.workspace = true

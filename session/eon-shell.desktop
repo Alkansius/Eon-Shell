@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Eon-Shell
+Comment=Minimalist Rust Wayland Desktop Environment
+Exec=eon-session
+Type=Application
+DesktopNames=Eon

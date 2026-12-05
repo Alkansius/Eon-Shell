@@ -1,0 +1,12 @@
+[package]
+name = "eon-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eon-theme = { path = "../eon-theme" }
+eon-services = { path = "../eon-services" }
+tiny-skia.workspace = true
+cosmic-text.workspace = true
+taffy.workspace = true
