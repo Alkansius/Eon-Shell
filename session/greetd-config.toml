@@ -1,6 +1,6 @@
 [terminal]
-vt = 1
+vt = 7
 
 [default_session]
-command = "cage -s -- eon-greeter --layer-shell"
-user = "greeter"
+command = "/usr/bin/env WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1 /usr/bin/cage -d -s -- /usr/local/bin/eon-greeter"
+user = "_greetd"

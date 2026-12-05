@@ -67,6 +67,34 @@ fn build_session_env() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
+fn is_software_drm_uevent(uevent: &str) -> bool {
+    uevent.lines().any(|line| {
+        matches!(
+            line.trim(),
+            "DRIVER=qxl" | "DRIVER=bochs-drm" | "DRIVER=cirrus" | "DRIVER=simpledrm"
+        )
+    })
+}
+
+fn detect_software_drm() -> bool {
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with("card") || name_str.contains('-') {
+            continue;
+        }
+        if let Ok(uevent) = std::fs::read_to_string(entry.path().join("device/uevent")) {
+            if is_software_drm_uevent(&uevent) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn find_in_path(bin: &str, path_var: &str) -> Option<PathBuf> {
     let candidate = Path::new(bin);
     if candidate.is_absolute() && candidate.is_file() {
@@ -118,7 +146,16 @@ fn main() {
 
     let path_var = env::var("PATH").unwrap_or_default();
     let resolved_compositor = resolve_compositor(cfg.compositor.as_deref(), &path_var);
-    let session_env = build_session_env();
+    let mut session_env = build_session_env();
+    let software_drm = detect_software_drm();
+    if software_drm {
+        if env::var_os("WLR_RENDERER").is_none() {
+            session_env.push(("WLR_RENDERER", "pixman"));
+        }
+        if env::var_os("WLR_NO_HARDWARE_CURSORS").is_none() {
+            session_env.push(("WLR_NO_HARDWARE_CURSORS", "1"));
+        }
+    }
 
     let startup_cmd = if cfg.no_systemd {
         "eon-shell --layer-shell"
@@ -160,6 +197,10 @@ fn main() {
 
     for (k, v) in &session_env {
         env::set_var(k, v);
+    }
+
+    if software_drm {
+        log::info!("Software/QXL DRM device detected; defaulting WLR_RENDERER=pixman");
     }
 
     let args = compositor_launch_args(&compositor, startup_cmd);
@@ -219,5 +260,11 @@ mod tests {
             Some("/usr/bin/labwc".to_string())
         );
         assert_eq!(resolve_compositor(None, ""), None);
+    }
+
+    #[test]
+    fn detects_qxl_in_drm_uevent() {
+        assert!(is_software_drm_uevent("DRIVER=qxl\nPCI_CLASS=30000\n"));
+        assert!(!is_software_drm_uevent("DRIVER=amdgpu\nPCI_CLASS=30000\n"));
     }
 }

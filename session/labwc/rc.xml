@@ -37,7 +37,7 @@
       <action name="ToggleMaximize" />
     </keybind>
     <keybind key="W-Return">
-      <action name="Execute" command="x-terminal-emulator" />
+      <action name="Execute" command="foot" />
     </keybind>
   </keyboard>
 </labwc_config>

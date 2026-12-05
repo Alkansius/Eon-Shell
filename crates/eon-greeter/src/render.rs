@@ -48,12 +48,54 @@ pub struct GreeterState {
     pub dirty: bool,
 }
 
+fn first_human_user_from_passwd(contents: &str) -> Option<String> {
+    for line in contents.lines() {
+        let mut fields = line.split(':');
+        let Some(name) = fields.next().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let _pw = fields.next();
+        let Some(uid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let _gid = fields.next();
+        let _gecos = fields.next();
+        let _home = fields.next();
+        let shell = fields.next().unwrap_or("");
+        if (1000..60000).contains(&uid)
+            && !shell.ends_with("/nologin")
+            && !shell.ends_with("/false")
+        {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+fn detect_login_username() -> String {
+    if let Ok(u) = std::env::var("EON_GREETER_USER") {
+        let trimmed = u.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(u) = std::env::var("USER") {
+        let trimmed = u.trim();
+        if !trimmed.is_empty() && !matches!(trimmed, "greeter" | "_greetd" | "root" | "nobody") {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(passwd) = std::fs::read_to_string("/etc/passwd") {
+        if let Some(user) = first_human_user_from_passwd(&passwd) {
+            return user;
+        }
+    }
+    "andrii".to_string()
+}
+
 impl GreeterState {
     pub fn new(snapshot: SystemSnapshot) -> Self {
-        let username = std::env::var("USER")
-            .ok()
-            .filter(|u| !u.is_empty() && u != "greeter")
-            .unwrap_or_else(|| "andrii".to_string());
+        let username = detect_login_username();
         Self {
             username,
             password: String::new(),
@@ -761,5 +803,21 @@ mod tests {
             Some(GreeterAction::PowerPrompted)
         );
         assert!(state.power_confirm_armed);
+    }
+
+    #[test]
+    fn selects_first_human_user_skipping_greetd_and_system_accounts() {
+        let passwd = "\
+root:x:0:0:root:/root:/bin/bash
+_greetd:x:977:977:System Greeter:/var/lib/greetd:/usr/sbin/nologin
+svc:x:1001:1001::/nonexistent:/usr/sbin/nologin
+falseuser:x:1002:1002::/home/falseuser:/bin/false
+andrii:x:1000:1000:Andrii:/home/andrii:/bin/bash
+nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin
+";
+        assert_eq!(
+            first_human_user_from_passwd(passwd).as_deref(),
+            Some("andrii")
+        );
     }
 }
