@@ -6,12 +6,12 @@ use calloop::channel as calloop_channel;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::EventLoop;
 use eon_services::{
-    launch_app, read_audio, set_mute, set_volume, start_notification_server, NotificationEvent,
-    ServiceCommand, ServiceEvent, SystemBusClient,
+    launch_app_entry, read_audio, save_pinned_apps, set_mute, set_volume,
+    start_notification_server, NotificationEvent, ServiceCommand, ServiceEvent, SystemBusClient,
 };
 use eon_theme::Theme;
 use eon_ui::draw::{render_desktop_wallpaper, rgba_to_bgra_into};
-use eon_ui::{ActivePanel, ShellAction, ShellRenderer, ShellState};
+use eon_ui::{ActivePanel, RunningAppWindow, ShellAction, ShellRenderer, ShellState};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
@@ -19,9 +19,13 @@ use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 use smithay_client_toolkit::reexports::client::protocol::{
     wl_output, wl_pointer, wl_seat, wl_shm, wl_surface,
 };
-use smithay_client_toolkit::reexports::client::{Connection, QueueHandle};
+use smithay_client_toolkit::reexports::client::{
+    event_created_child, Connection, Dispatch, QueueHandle,
+};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
-use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler, BTN_LEFT};
+use smithay_client_toolkit::seat::pointer::{
+    PointerEvent, PointerEventKind, PointerHandler, BTN_LEFT, BTN_RIGHT,
+};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
@@ -40,14 +44,28 @@ use smithay_client_toolkit::{
 };
 use std::sync::{mpsc, Arc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use wayland_protocols_wlr::foreign_toplevel::v1::client::{
+    zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
+    zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
+};
 
 enum SurfaceKind {
     Layer(LayerSurface),
     PreviewWindow(Window),
 }
 
+struct TrackedToplevel {
+    handle_id: u64,
+    handle: ZwlrForeignToplevelHandleV1,
+    app_id: String,
+    title: String,
+    activated: bool,
+    minimized: bool,
+}
+
 struct EonApp {
+    qh: QueueHandle<EonApp>,
     registry_state: RegistryState,
     seat_state: SeatState,
     output_state: OutputState,
@@ -58,7 +76,11 @@ struct EonApp {
     bg_pool: Option<SlotPool>,
     bg_width: u32,
     bg_height: u32,
+    seat: Option<wl_seat::WlSeat>,
     pointer: Option<wl_pointer::WlPointer>,
+    _toplevel_manager: Option<ZwlrForeignToplevelManagerV1>,
+    toplevels: Vec<TrackedToplevel>,
+    next_toplevel_id: u64,
     renderer: ShellRenderer,
     shell: ShellState,
     service_tx: mpsc::Sender<ServiceCommand>,
@@ -70,6 +92,20 @@ struct EonApp {
 }
 
 impl EonApp {
+    fn sync_running_windows(&mut self) {
+        let windows = self
+            .toplevels
+            .iter()
+            .map(|t| RunningAppWindow {
+                handle_id: t.handle_id,
+                app_id: t.app_id.clone(),
+                title: t.title.clone(),
+                activated: t.activated,
+                minimized: t.minimized,
+            })
+            .collect();
+        self.shell.set_running_windows(windows);
+    }
     fn wl_surface(&self) -> Option<&wl_surface::WlSurface> {
         match self.surface_kind.as_ref()? {
             SurfaceKind::Layer(l) => Some(l.wl_surface()),
@@ -174,6 +210,9 @@ impl EonApp {
         rgba_to_bgra_into(&pixmap, canvas);
 
         if let Some(surface) = self.wl_surface() {
+            if self.shell.is_animating() {
+                surface.frame(&self.qh, surface.clone());
+            }
             surface.attach(Some(buffer.wl_buffer()), 0, 0);
             surface.damage_buffer(0, 0, w as i32, h as i32);
             surface.commit();
@@ -187,10 +226,31 @@ impl EonApp {
                 log::info!("Switched active panel to {panel:?}");
                 self.sync_surface_size();
             }
-            ShellAction::LaunchExec(exec) => {
-                log::info!("Launching application: {exec}");
-                if let Err(e) = launch_app(&exec) {
-                    log::warn!("Failed to launch '{exec}': {e}");
+            ShellAction::LaunchAppEntry(app) => {
+                log::info!("Launching application: {} ({})", app.name, app.exec);
+                if let Err(e) = launch_app_entry(&app) {
+                    log::warn!("Failed to launch '{}': {e}", app.exec);
+                }
+                self.sync_surface_size();
+            }
+            ShellAction::ActivateToplevel(handle_id) => {
+                if let Some(t) = self.toplevels.iter().find(|t| t.handle_id == handle_id) {
+                    if t.minimized {
+                        t.handle.unset_minimized();
+                        if let Some(seat) = self.seat.as_ref() {
+                            t.handle.activate(seat);
+                        }
+                    } else if t.activated {
+                        t.handle.set_minimized();
+                    } else if let Some(seat) = self.seat.as_ref() {
+                        t.handle.activate(seat);
+                    }
+                }
+            }
+            ShellAction::SavePinnedApps(apps) => {
+                log::info!("Saving {} pinned Dock app(s)", apps.len());
+                if let Err(e) = save_pinned_apps(&apps) {
+                    log::warn!("Failed to save dock config: {e}");
                 }
             }
             ShellAction::ToggleChanged(idx, on) => {
@@ -345,6 +405,9 @@ pub fn run_wayland(
     let seat_state = SeatState::new(&globals, &qh);
     let output_state = OutputState::new(&globals, &qh);
     let registry_state = RegistryState::new(&globals);
+    let toplevel_manager = globals
+        .bind::<ZwlrForeignToplevelManagerV1, _, _>(&qh, 1..=3, ())
+        .ok();
 
     let initial_h = height_override.unwrap_or(900);
     let (initial_w, initial_h) = renderer.preferred_size(&shell, initial_h);
@@ -354,6 +417,7 @@ pub fn run_wayland(
     let service_tx = spawn_dbus_worker(evt_tx);
 
     let mut app = EonApp {
+        qh: qh.clone(),
         registry_state,
         seat_state,
         output_state,
@@ -364,7 +428,11 @@ pub fn run_wayland(
         bg_pool: None,
         bg_width: 0,
         bg_height: 0,
+        seat: None,
         pointer: None,
+        _toplevel_manager: toplevel_manager,
+        toplevels: Vec::new(),
+        next_toplevel_id: 1,
         renderer,
         shell,
         service_tx: service_tx.clone(),
@@ -465,8 +533,16 @@ pub fn run_wayland(
     )?;
 
     while !app.exit {
+        if app.shell.is_animating() {
+            app.shell.step_animation(Instant::now());
+        }
         app.draw_if_dirty();
-        event_loop.dispatch(None, &mut app)?;
+        let timeout = if app.shell.is_animating() {
+            Some(Duration::from_millis(16))
+        } else {
+            None
+        };
+        event_loop.dispatch(timeout, &mut app)?;
     }
 
     Ok(())
@@ -516,7 +592,9 @@ impl CompositorHandler for EonApp {
         _surface: &wl_surface::WlSurface,
         _time: u32,
     ) {
-        self.draw_if_dirty();
+        if self.shell.step_animation(Instant::now()) {
+            self.draw_if_dirty();
+        }
     }
 
     fn surface_enter(
@@ -633,7 +711,11 @@ impl SeatHandler for EonApp {
         &mut self.seat_state
     }
 
-    fn new_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _seat: wl_seat::WlSeat) {}
+    fn new_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        if self.seat.is_none() {
+            self.seat = Some(seat);
+        }
+    }
 
     fn new_capability(
         &mut self,
@@ -642,6 +724,9 @@ impl SeatHandler for EonApp {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        if self.seat.is_none() {
+            self.seat = Some(seat.clone());
+        }
         if capability == Capability::Pointer && self.pointer.is_none() {
             if let Ok(ptr) = self.seat_state.get_pointer(qh, &seat) {
                 self.pointer = Some(ptr);
@@ -663,7 +748,11 @@ impl SeatHandler for EonApp {
         }
     }
 
-    fn remove_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _seat: wl_seat::WlSeat) {}
+    fn remove_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        if self.seat.as_ref().is_some_and(|s| *s == seat) {
+            self.seat = None;
+        }
+    }
 }
 
 impl PointerHandler for EonApp {
@@ -679,8 +768,7 @@ impl PointerHandler for EonApp {
                 if matches!(event.kind, PointerEventKind::Press { button, .. } if button == BTN_LEFT)
                     && self.shell.active_panel != ActivePanel::DockOnly
                 {
-                    self.shell.active_panel = ActivePanel::DockOnly;
-                    self.shell.dirty = true;
+                    self.shell.set_panel(ActivePanel::DockOnly);
                     self.sync_surface_size();
                 }
                 continue;
@@ -700,10 +788,92 @@ impl PointerHandler for EonApp {
                         self.handle_action(action);
                     }
                 }
+                PointerEventKind::Press { button, .. } if button == BTN_RIGHT => {
+                    if let Some(action) = self.renderer.handle_right_click(&mut self.shell, x, y) {
+                        self.handle_action(action);
+                    }
+                }
                 _ => {}
             }
         }
         self.draw_if_dirty();
+    }
+}
+
+impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for EonApp {
+    fn event(
+        state: &mut Self,
+        _proxy: &ZwlrForeignToplevelManagerV1,
+        event: zwlr_foreign_toplevel_manager_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } = event {
+            let handle_id = state.next_toplevel_id;
+            state.next_toplevel_id += 1;
+            state.toplevels.push(TrackedToplevel {
+                handle_id,
+                handle: toplevel,
+                app_id: String::new(),
+                title: String::new(),
+                activated: false,
+                minimized: false,
+            });
+        }
+    }
+
+    event_created_child!(EonApp, ZwlrForeignToplevelManagerV1, [
+        zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE => (ZwlrForeignToplevelHandleV1, ())
+    ]);
+}
+
+impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for EonApp {
+    fn event(
+        state: &mut Self,
+        proxy: &ZwlrForeignToplevelHandleV1,
+        event: zwlr_foreign_toplevel_handle_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_foreign_toplevel_handle_v1::Event::Title { title } => {
+                if let Some(entry) = state.toplevels.iter_mut().find(|t| &t.handle == proxy) {
+                    entry.title = title;
+                }
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::AppId { app_id } => {
+                if let Some(entry) = state.toplevels.iter_mut().find(|t| &t.handle == proxy) {
+                    entry.app_id = app_id;
+                }
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::State { state: raw } => {
+                let mut activated = false;
+                let mut minimized = false;
+                for chunk in raw.chunks_exact(4) {
+                    let val = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    if val == 1 {
+                        minimized = true;
+                    } else if val == 2 {
+                        activated = true;
+                    }
+                }
+                if let Some(entry) = state.toplevels.iter_mut().find(|t| &t.handle == proxy) {
+                    entry.activated = activated;
+                    entry.minimized = minimized;
+                }
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::Done => {
+                state.sync_running_windows();
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::Closed => {
+                state.toplevels.retain(|t| &t.handle != proxy);
+                proxy.destroy();
+                state.sync_running_windows();
+            }
+            _ => {}
+        }
     }
 }
 

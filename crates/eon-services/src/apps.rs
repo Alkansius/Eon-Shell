@@ -5,18 +5,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Application descriptor shown in the dock favorites and `Menu Apps` grid.
+/// Application descriptor shown in `Menu Apps` and optionally pinned to the Dock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppEntry {
     pub name: String,
     pub exec: String,
+    pub desktop_id: String,
+    pub terminal: bool,
     pub icon_name: String,
     pub badge_text: String,
     pub accent_rgb: [u8; 3],
 }
 
 /// Discovers installed Linux desktop applications from standard XDG directories,
-/// deduplicating by display name and falling back to curated entries when needed.
+/// deduplicating by display name and skipping entries whose binary is missing.
 pub fn discover_applications(limit: usize) -> Vec<AppEntry> {
     let mut dirs = Vec::new();
     if let Ok(home) = std::env::var("HOME") {
@@ -25,6 +27,7 @@ pub fn discover_applications(limit: usize) -> Vec<AppEntry> {
     dirs.push(PathBuf::from("/usr/local/share/applications"));
     dirs.push(PathBuf::from("/usr/share/applications"));
 
+    let path_var = std::env::var("PATH").unwrap_or_default();
     let mut seen = HashSet::new();
     let mut apps = Vec::new();
 
@@ -37,7 +40,7 @@ pub fn discover_applications(limit: usize) -> Vec<AppEntry> {
             if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
                 continue;
             }
-            if let Some(app) = parse_desktop_file(&path) {
+            if let Some(app) = parse_desktop_file_checked(&path, &path_var) {
                 if seen.insert(app.name.to_ascii_lowercase()) {
                     apps.push(app);
                 }
@@ -46,31 +49,56 @@ pub fn discover_applications(limit: usize) -> Vec<AppEntry> {
     }
 
     apps.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
-
-    if apps.len() < 5 {
-        for fallback in fallback_apps() {
-            if seen.insert(fallback.name.to_ascii_lowercase()) {
-                apps.push(fallback);
-            }
-        }
-    }
-
     apps.truncate(limit);
     apps
 }
 
-/// Parses a single `.desktop` file `[Desktop Entry]` section.
-pub(crate) fn parse_desktop_file(path: &Path) -> Option<AppEntry> {
-    let content = fs::read_to_string(path).ok()?;
-    parse_desktop_str(&content)
+fn command_exists(cmd: &str, path_var: &str) -> bool {
+    let p = Path::new(cmd);
+    if p.components().count() > 1 {
+        return p.is_file();
+    }
+    std::env::split_paths(path_var).any(|dir| dir.join(cmd).is_file())
 }
 
+fn parse_desktop_file_checked(path: &Path, path_var: &str) -> Option<AppEntry> {
+    let content = fs::read_to_string(path).ok()?;
+    let (mut app, try_exec) = parse_desktop_raw(&content)?;
+    if app.desktop_id.is_empty() {
+        app.desktop_id = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+    }
+    if let Some(te) = try_exec.as_deref() {
+        if !command_exists(te, path_var) {
+            return None;
+        }
+    }
+    let tokens = split_exec_tokens(&app.exec);
+    let bin = tokens.first()?;
+    if !command_exists(bin, path_var) {
+        return None;
+    }
+    Some(app)
+}
+
+/// Parses a single `.desktop` file `[Desktop Entry]` section without PATH filtering.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn parse_desktop_str(content: &str) -> Option<AppEntry> {
+    parse_desktop_raw(content).map(|(app, _)| app)
+}
+
+fn parse_desktop_raw(content: &str) -> Option<(AppEntry, Option<String>)> {
     let mut in_entry = false;
     let mut entry_type = None;
     let mut name: Option<String> = None;
     let mut exec: Option<String> = None;
+    let mut try_exec: Option<String> = None;
     let mut icon: Option<String> = None;
+    let mut wm_class: Option<String> = None;
+    let mut terminal = false;
     let mut no_display = false;
     let mut hidden = false;
 
@@ -95,7 +123,10 @@ pub(crate) fn parse_desktop_str(content: &str) -> Option<AppEntry> {
             "Type" => entry_type = Some(value.to_string()),
             "Name" if name.is_none() => name = Some(value.to_string()),
             "Exec" if exec.is_none() => exec = Some(value.to_string()),
+            "TryExec" if try_exec.is_none() => try_exec = Some(value.to_string()),
             "Icon" if icon.is_none() => icon = Some(value.to_string()),
+            "StartupWMClass" if wm_class.is_none() => wm_class = Some(value.to_string()),
+            "Terminal" => terminal = value.eq_ignore_ascii_case("true"),
             "NoDisplay" => no_display = value.eq_ignore_ascii_case("true"),
             "Hidden" => hidden = value.eq_ignore_ascii_case("true"),
             _ => {}
@@ -111,23 +142,75 @@ pub(crate) fn parse_desktop_str(content: &str) -> Option<AppEntry> {
     let icon_name = icon.unwrap_or_default();
     let badge_text = make_badge(&name);
     let accent_rgb = pick_accent(&name);
+    let desktop_id = wm_class
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| {
+            split_exec_tokens(&exec)
+                .first()
+                .and_then(|p| Path::new(p).file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        });
 
-    Some(AppEntry {
-        name,
-        exec,
-        icon_name,
-        badge_text,
-        accent_rgb,
-    })
+    Some((
+        AppEntry {
+            name,
+            exec,
+            desktop_id,
+            terminal,
+            icon_name,
+            badge_text,
+            accent_rgb,
+        },
+        try_exec,
+    ))
 }
 
 /// Strips freedesktop field codes (`%u`, `%U`, `%f`, `%F`, etc.) and spawns the
 /// command detached from the shell's stdio.
 pub fn launch_app(exec: &str) -> std::io::Result<()> {
+    launch_command(exec, false)
+}
+
+/// Launches an [`AppEntry`], automatically wrapping `Terminal=true` apps inside
+/// the available Wayland terminal emulator (e.g. `foot`).
+pub fn launch_app_entry(app: &AppEntry) -> std::io::Result<()> {
+    launch_command(&app.exec, app.terminal)
+}
+
+pub fn launch_command(exec: &str, terminal: bool) -> std::io::Result<()> {
     let tokens = split_exec_tokens(exec);
     let Some((program, args)) = tokens.split_first() else {
         return Ok(());
     };
+
+    if terminal {
+        let path_var = std::env::var("PATH").unwrap_or_default();
+        if command_exists("foot", &path_var) {
+            let mut cmd = Command::new("foot");
+            cmd.arg(program).args(args);
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            return Ok(());
+        }
+        for term in ["x-terminal-emulator", "alacritty", "kitty", "xterm"] {
+            if command_exists(term, &path_var) {
+                let mut cmd = Command::new(term);
+                cmd.arg("-e").arg(program).args(args);
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()?;
+                return Ok(());
+            }
+        }
+    }
 
     Command::new(program)
         .args(args)
@@ -201,44 +284,6 @@ fn pick_accent(name: &str) -> [u8; 3] {
     PALETTE[hash % PALETTE.len()]
 }
 
-fn fallback_apps() -> Vec<AppEntry> {
-    let specs = [
-        ("Calendar", "gnome-calendar", [66, 133, 244]),
-        ("Clock", "gnome-clocks", [224, 92, 116]),
-        ("Weather", "gnome-weather", [232, 178, 62]),
-        ("Maps", "gnome-maps", [77, 196, 99]),
-        ("Stickers", "xpad", [64, 174, 181]),
-        ("Docs", "evince", [219, 86, 72]),
-        ("Translate", "dialect", [66, 133, 244]),
-        ("Notes", "kwrite", [156, 114, 232]),
-        ("Calculator", "gnome-calculator", [130, 120, 210]),
-        ("Printer", "system-config-printer", [120, 145, 160]),
-        ("Mail", "thunderbird", [58, 152, 224]),
-        ("Slack", "slack", [214, 86, 146]),
-        ("Discord", "discord", [108, 120, 236]),
-        ("Telegram", "telegram-desktop", [56, 168, 224]),
-        ("Resources", "gnome-system-monitor", [77, 196, 99]),
-        ("Camera", "snapshot", [92, 124, 148]),
-        ("Album", "eog", [66, 133, 244]),
-        ("Videos", "celluloid", [219, 78, 78]),
-        ("Music", "rhythmbox", [232, 138, 62]),
-        ("Storage", "gparted", [120, 145, 160]),
-        ("Terminal", "x-terminal-emulator", [77, 196, 99]),
-        ("Settings", "gnome-control-center", [64, 174, 181]),
-    ];
-
-    specs
-        .into_iter()
-        .map(|(name, exec, accent_rgb)| AppEntry {
-            name: name.to_string(),
-            exec: exec.to_string(),
-            icon_name: exec.to_string(),
-            badge_text: make_badge(name),
-            accent_rgb,
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,6 +300,18 @@ Icon=utilities-terminal
         let app = parse_desktop_str(valid).expect("valid desktop entry");
         assert_eq!(app.name, "Eon Terminal");
         assert_eq!(app.badge_text, "ET");
+        assert!(!app.terminal);
+
+        let tui = "\
+[Desktop Entry]
+Type=Application
+Name=Htop
+Exec=htop
+Terminal=true
+";
+        let htop = parse_desktop_str(tui).expect("terminal desktop entry");
+        assert!(htop.terminal);
+        assert_eq!(htop.desktop_id, "htop");
 
         let hidden = "\
 [Desktop Entry]

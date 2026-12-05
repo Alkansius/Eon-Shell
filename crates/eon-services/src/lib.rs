@@ -6,14 +6,16 @@ pub mod apps;
 pub mod audio;
 pub mod backlight;
 pub mod dbus_client;
+pub mod dock_config;
 pub mod network;
 pub mod notifications;
 pub mod power;
 
-pub use apps::{discover_applications, launch_app, AppEntry};
+pub use apps::{discover_applications, launch_app, launch_app_entry, launch_command, AppEntry};
 pub use audio::{read_audio, set_mute, set_volume, AudioStatus};
-pub use backlight::read_brightness;
+pub use backlight::{has_backlight_device, read_brightness};
 pub use dbus_client::{DbusStatus, ServiceCommand, ServiceEvent, SystemBusClient};
+pub use dock_config::{dock_config_path, load_pinned_apps, save_pinned_apps, PinnedApp};
 pub use network::{read_network, NetworkKind, NetworkStatus};
 pub use notifications::{
     start_notification_server, NotificationEvent, NotificationItem, NotificationStore,
@@ -33,7 +35,7 @@ pub struct DeviceIndicators {
 impl Default for DeviceIndicators {
     fn default() -> Self {
         Self {
-            bluetooth_on: true,
+            bluetooth_on: false,
             camera_active: false,
             mic_active: false,
         }
@@ -53,6 +55,10 @@ pub struct SystemSnapshot {
     pub muted: bool,
     pub wifi_enabled: bool,
     pub performance_mode: bool,
+    pub wifi_available: bool,
+    pub bluetooth_available: bool,
+    pub backlight_available: bool,
+    pub power_profile_available: bool,
     pub notification_bus_name: Option<String>,
     pub devices: DeviceIndicators,
 }
@@ -69,8 +75,12 @@ impl SystemSnapshot {
             brightness: 0.65,
             volume: 0.80,
             muted: false,
-            wifi_enabled: true,
+            wifi_enabled: false,
             performance_mode: false,
+            wifi_available: false,
+            bluetooth_available: false,
+            backlight_available: false,
+            power_profile_available: false,
             notification_bus_name: None,
             devices: DeviceIndicators::default(),
         };
@@ -85,7 +95,10 @@ impl SystemSnapshot {
         self.date_dmy = now.format("%d.%m.%Y").to_string();
         self.battery = read_battery();
         self.network = read_network();
-        self.wifi_enabled = self.network.connected;
+        if !self.wifi_available {
+            self.wifi_enabled = self.network.kind == NetworkKind::Wifi;
+        }
+        self.backlight_available = has_backlight_device();
         self.brightness = read_brightness();
         let audio = read_audio();
         self.volume = audio.volume;
@@ -94,12 +107,13 @@ impl SystemSnapshot {
 
     /// Applies live system D-Bus property updates into this snapshot.
     pub fn apply_dbus_status(&mut self, dbus: &DbusStatus) {
+        self.wifi_available = dbus.wifi_enabled.is_some();
         if let Some(wifi) = dbus.wifi_enabled {
             self.wifi_enabled = wifi;
         }
-        if let Some(bt) = dbus.bluetooth_powered {
-            self.devices.bluetooth_on = bt;
-        }
+        self.bluetooth_available = dbus.bluetooth_powered.is_some();
+        self.devices.bluetooth_on = dbus.bluetooth_powered.unwrap_or(false);
+        self.power_profile_available = dbus.power_profile.is_some();
         if let Some(profile) = dbus.power_profile.as_deref() {
             self.performance_mode = profile == "performance";
         }

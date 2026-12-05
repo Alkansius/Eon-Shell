@@ -28,15 +28,15 @@ pub fn render_control_center(
     let w = drawer_bounds.w;
     let r = theme.card_radius * scale;
 
-    // 1. Header strip (height 69 * scale)
-    let header_rect = Rect::new(drawer_bounds.x, drawer_bounds.y, w, 69.0 * scale);
+    // 1. Header strip (height 102 * scale): Clock + status icons on top, Reboot/Power right below clock.
+    let header_rect = Rect::new(drawer_bounds.x, drawer_bounds.y, w, 102.0 * scale);
     fill_rounded_rect(pixmap, header_rect, [0.0, 0.0, r, 0.0], theme.card_surface);
 
     text.draw_text(
         pixmap,
         &state.snapshot.time_hhmm,
         header_rect.x + 15.0 * scale,
-        header_rect.y + 15.0 * scale,
+        header_rect.y + 12.0 * scale,
         92.0 * scale,
         28.0 * scale,
         true,
@@ -47,7 +47,7 @@ pub fn render_control_center(
         pixmap,
         &state.snapshot.date_dmy,
         header_rect.x + 108.0 * scale,
-        header_rect.y + 23.0 * scale,
+        header_rect.y + 20.0 * scale,
         105.0 * scale,
         16.0 * scale,
         false,
@@ -55,55 +55,64 @@ pub fn render_control_center(
         theme.text_secondary,
     );
 
-    // Compact status indicators + safe Power & Reboot buttons in header right
-    let icon_cy = header_rect.y + header_rect.h * 0.5;
+    // Compact status indicators aligned neatly at the header top-right (non-overlapping).
+    let status_cy = header_rect.y + 28.0 * scale;
     draw_wifi_icon(
         pixmap,
-        header_rect.x + w - 160.0 * scale,
-        icon_cy,
+        header_rect.x + w - 88.0 * scale,
+        status_cy,
         20.0 * scale,
-        if state.toggles[0] { theme.text_secondary } else { theme.text_muted },
+        if state.snapshot.wifi_available && state.toggles[0] {
+            theme.text_secondary
+        } else {
+            theme.text_muted.with_alpha(95)
+        },
     );
     draw_bluetooth_icon(
         pixmap,
-        header_rect.x + w - 130.0 * scale,
-        icon_cy,
+        header_rect.x + w - 58.0 * scale,
+        status_cy,
         20.0 * scale,
-        if state.toggles[1] { theme.text_secondary } else { theme.text_muted },
+        if state.snapshot.bluetooth_available && state.toggles[1] {
+            theme.text_secondary
+        } else {
+            theme.text_muted.with_alpha(95)
+        },
     );
     draw_battery_icon(
         pixmap,
-        header_rect.x + w - 98.0 * scale,
-        icon_cy,
+        header_rect.x + w - 26.0 * scale,
+        status_cy,
         22.0 * scale,
         state.snapshot.battery.percent,
         theme.text_secondary,
     );
 
-    let reboot_rect = Rect::new(
-        header_rect.x + w - 72.0 * scale,
-        icon_cy - 14.0 * scale,
-        28.0 * scale,
-        28.0 * scale,
-    );
-    let power_rect = Rect::new(
-        header_rect.x + w - 38.0 * scale,
-        icon_cy - 14.0 * scale,
-        28.0 * scale,
-        28.0 * scale,
-    );
-    draw_header_action_circle(
+    // Reboot & Power action pills directly below the clock.
+    let btn_y = header_rect.y + 56.0 * scale;
+    let btn_h = 32.0 * scale;
+    let reboot_rect = Rect::new(header_rect.x + 15.0 * scale, btn_y, 112.0 * scale, btn_h);
+    let power_rect = Rect::new(header_rect.x + 137.0 * scale, btn_y, 122.0 * scale, btn_h);
+    draw_header_action_pill(
         pixmap,
+        text,
         reboot_rect,
+        "Restart",
         false,
         state.hovered == Some(HitTarget::RebootAction),
         theme,
         scale,
         true,
     );
-    draw_header_action_circle(
+    draw_header_action_pill(
         pixmap,
+        text,
         power_rect,
+        if state.power_confirm_armed {
+            "Confirm"
+        } else {
+            "Power off"
+        },
         state.power_confirm_armed,
         state.hovered == Some(HitTarget::PowerAction),
         theme,
@@ -186,9 +195,17 @@ pub fn render_control_center(
             l.size.width,
             l.size.height,
         );
-        let active = state.toggles[idx];
-        let hovered = state.hovered == Some(HitTarget::QuickToggle(idx));
-        let fill = if active {
+        let available = match idx {
+            0 => state.snapshot.wifi_available,
+            1 => state.snapshot.bluetooth_available,
+            4 => state.snapshot.power_profile_available,
+            _ => true,
+        };
+        let active = available && state.toggles[idx];
+        let hovered = available && state.hovered == Some(HitTarget::QuickToggle(idx));
+        let fill = if !available {
+            Rgba(255, 255, 255, 10)
+        } else if active {
             if hovered {
                 theme.accent_teal.with_alpha(190)
             } else {
@@ -199,7 +216,9 @@ pub fn render_control_center(
         } else {
             theme.pill_inactive_fill
         };
-        let border = if active {
+        let border = if !available {
+            theme.text_muted.with_alpha(60)
+        } else if active {
             theme.pill_active_border
         } else {
             theme.pill_inactive_border
@@ -209,7 +228,13 @@ pub fn render_control_center(
         stroke_rounded_rect(pixmap, pill_rect, [theme.pill_radius * scale; 4], 1.0, border);
 
         let (pcx, pcy) = pill_rect.center();
-        let icon_col = if active { theme.text_primary } else { theme.text_secondary };
+        let icon_col = if !available {
+            theme.text_muted.with_alpha(95)
+        } else if active {
+            theme.text_primary
+        } else {
+            theme.text_secondary
+        };
         let icon_sz = 23.0 * scale;
         match idx {
             0 => draw_wifi_icon(pixmap, pcx, pcy, icon_sz, icon_col),
@@ -233,8 +258,20 @@ pub fn render_control_center(
         slider_w,
         slider_h,
     );
-    draw_slider(pixmap, bright_track, state.snapshot.brightness, theme, scale);
-    hits.push((bright_track, HitTarget::BrightnessSlider(bright_track)));
+    draw_slider(
+        pixmap,
+        bright_track,
+        if state.snapshot.backlight_available {
+            state.snapshot.brightness
+        } else {
+            0.0
+        },
+        theme,
+        scale,
+    );
+    if state.snapshot.backlight_available {
+        hits.push((bright_track, HitTarget::BrightnessSlider(bright_track)));
+    }
 
     let bright_btn = Rect::new(cc_card.x + cc_card.w - pad_x - btn_sz, bright_y, btn_sz, btn_sz);
     fill_circle(
@@ -242,7 +279,11 @@ pub fn render_control_center(
         bright_btn.center().0,
         bright_btn.center().1,
         btn_sz * 0.5,
-        theme.pill_active_fill,
+        if state.snapshot.backlight_available {
+            theme.pill_active_fill
+        } else {
+            theme.pill_inactive_fill
+        },
     );
     stroke_circle(
         pixmap,
@@ -250,14 +291,22 @@ pub fn render_control_center(
         bright_btn.center().1,
         btn_sz * 0.5 - 0.5,
         1.0,
-        theme.pill_active_border,
+        if state.snapshot.backlight_available {
+            theme.pill_active_border
+        } else {
+            theme.pill_inactive_border
+        },
     );
     draw_night_light_icon(
         pixmap,
         bright_btn.center().0,
         bright_btn.center().1,
         22.0 * scale,
-        theme.text_primary,
+        if state.snapshot.backlight_available {
+            theme.text_primary
+        } else {
+            theme.text_muted
+        },
     );
 
     let vol_y = cc_card.y + 124.0 * scale;
@@ -564,42 +613,55 @@ fn draw_slider(pixmap: &mut Pixmap, track: Rect, value: f32, theme: &Theme, scal
     }
 }
 
-fn draw_header_action_circle(
+fn draw_header_action_pill(
     pixmap: &mut Pixmap,
+    text: &mut TextEngine,
     rect: Rect,
+    label: &str,
     armed: bool,
     hovered: bool,
     theme: &Theme,
     scale: f32,
     is_reboot: bool,
 ) {
-    let (cx, cy) = rect.center();
-    let rad = rect.w * 0.5;
+    let radius = rect.h * 0.5;
     let fill = if armed {
         theme.danger_fill
     } else if hovered {
         theme.pill_active_fill
     } else {
-        Rgba(255, 255, 255, 22)
+        Rgba(255, 255, 255, 20)
     };
     let border = if armed {
         theme.danger_border
     } else if hovered {
         theme.accent_teal
     } else {
-        theme.accent_teal.with_alpha(120)
+        theme.accent_teal.with_alpha(110)
     };
-    fill_circle(pixmap, cx, cy, rad, fill);
-    stroke_circle(pixmap, cx, cy, rad - 0.6, 1.2, border);
-    if is_reboot {
-        draw_reboot_icon(pixmap, cx, cy, 17.0 * scale, theme.text_primary);
+    fill_rounded_rect(pixmap, rect, [radius; 4], fill);
+    stroke_rounded_rect(pixmap, rect, [radius; 4], 1.1, border);
+    let icon_x = rect.x + 17.0 * scale;
+    let icon_y = rect.center().1;
+    let icon_col = if armed {
+        theme.ring_privacy_alert
     } else {
-        draw_power_icon(
-            pixmap,
-            cx,
-            cy,
-            17.0 * scale,
-            if armed { theme.ring_privacy_alert } else { theme.text_primary },
-        );
+        theme.text_primary
+    };
+    if is_reboot {
+        draw_reboot_icon(pixmap, icon_x, icon_y, 15.0 * scale, icon_col);
+    } else {
+        draw_power_icon(pixmap, icon_x, icon_y, 15.0 * scale, icon_col);
     }
+    text.draw_text(
+        pixmap,
+        label,
+        rect.x + 30.0 * scale,
+        rect.y + 8.0 * scale,
+        rect.w - 38.0 * scale,
+        13.0 * scale,
+        true,
+        false,
+        theme.text_primary,
+    );
 }

@@ -1,8 +1,8 @@
 //! `Menu Apps` drawer (`79:382`) with `taffy` 5-column CSS Grid & bottom search bar.
 
 use crate::draw::{
-    draw_search_icon, fill_circle, fill_rounded_rect, stroke_circle, stroke_line,
-    stroke_rounded_rect, Rect,
+    draw_check_icon, draw_plus_icon, draw_search_icon, fill_circle, fill_rounded_rect,
+    stroke_circle, stroke_line, stroke_rounded_rect, Rect,
 };
 use crate::text::TextEngine;
 use crate::{HitTarget, ShellState};
@@ -31,17 +31,28 @@ pub fn render_app_menu(
         theme.accent_teal.with_alpha(65),
     );
 
-    // Header title: "Applications"
+    // Header title: "Applications" + pin hint
     text.draw_text(
         pixmap,
         "Applications",
         drawer_bounds.x,
-        drawer_bounds.y + 20.0 * scale,
+        drawer_bounds.y + 18.0 * scale,
         drawer_bounds.w,
         16.0 * scale,
         true,
         true,
         theme.text_secondary,
+    );
+    text.draw_text(
+        pixmap,
+        "Click to launch  ·  + to pin to Dock",
+        drawer_bounds.x,
+        drawer_bounds.y + 40.0 * scale,
+        drawer_bounds.w,
+        11.0 * scale,
+        false,
+        true,
+        theme.text_muted,
     );
 
     // 5-column grid using Taffy CSS Grid
@@ -98,6 +109,20 @@ pub fn render_app_menu(
     )
     .unwrap();
 
+    if visible_count == 0 {
+        text.draw_text(
+            pixmap,
+            "No desktop applications installed",
+            drawer_bounds.x + 20.0 * scale,
+            drawer_bounds.y + drawer_bounds.h * 0.42,
+            drawer_bounds.w - 40.0 * scale,
+            15.0 * scale,
+            false,
+            true,
+            theme.text_muted,
+        );
+    }
+
     for (idx, &node) in item_nodes.iter().enumerate() {
         let app = &state.apps[idx];
         let l = tree.layout(node).unwrap();
@@ -111,6 +136,8 @@ pub fn render_app_menu(
         let icon_cy = cell_rect.y + icon_sz * 0.5;
         let radius = icon_sz * 0.5;
         let hovered = state.hovered == Some(HitTarget::LaunchApp(idx));
+        let pin_hovered = state.hovered == Some(HitTarget::ToggleAppPin(idx));
+        let pinned = state.is_app_pinned(app);
 
         fill_circle(
             pixmap,
@@ -129,7 +156,7 @@ pub fn render_app_menu(
             icon_cy,
             radius - 0.9 * scale,
             1.75 * scale,
-            if hovered {
+            if hovered || pinned {
                 theme.accent_teal
             } else {
                 theme.app_tile_border
@@ -171,6 +198,65 @@ pub fn render_app_menu(
         );
 
         hits.push((cell_rect, HitTarget::LaunchApp(idx)));
+
+        // Pin / Unpin corner button at top-right of the icon circle
+        let pin_sz = 18.0 * scale;
+        let pin_rect = Rect::new(
+            icon_cx + radius * 0.58 - pin_sz * 0.5,
+            icon_cy - radius * 0.58 - pin_sz * 0.5,
+            pin_sz,
+            pin_sz,
+        );
+        let pin_fill = if pinned {
+            if pin_hovered {
+                theme.danger_border
+            } else {
+                theme.accent_teal
+            }
+        } else if pin_hovered {
+            theme.accent_teal
+        } else if hovered {
+            Rgba(20, 28, 34, 235)
+        } else {
+            Rgba(20, 28, 34, 150)
+        };
+        fill_circle(
+            pixmap,
+            pin_rect.center().0,
+            pin_rect.center().1,
+            pin_sz * 0.5,
+            pin_fill,
+        );
+        stroke_circle(
+            pixmap,
+            pin_rect.center().0,
+            pin_rect.center().1,
+            pin_sz * 0.5 - 0.6,
+            1.1,
+            if pinned || pin_hovered {
+                theme.accent_teal
+            } else {
+                theme.text_secondary.with_alpha(150)
+            },
+        );
+        if pinned {
+            draw_check_icon(
+                pixmap,
+                pin_rect.center().0,
+                pin_rect.center().1,
+                pin_sz * 0.72,
+                theme.text_primary,
+            );
+        } else {
+            draw_plus_icon(
+                pixmap,
+                pin_rect.center().0,
+                pin_rect.center().1,
+                pin_sz * 0.72,
+                theme.text_primary,
+            );
+        }
+        hits.push((pin_rect, HitTarget::ToggleAppPin(idx)));
     }
 
     // Bottom "Search anywhere" rounded pill

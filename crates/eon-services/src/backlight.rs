@@ -9,6 +9,16 @@ pub fn read_brightness() -> f32 {
     read_brightness_from(Path::new("/sys/class/backlight"))
 }
 
+/// Returns `true` when at least one sysfs backlight controller is exposed.
+pub fn has_backlight_device() -> bool {
+    let Ok(entries) = fs::read_dir(Path::new("/sys/class/backlight")) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .any(|e| e.path().join("brightness").exists() && e.path().join("max_brightness").exists())
+}
+
 pub(crate) fn read_brightness_from(base_dir: &Path) -> f32 {
     let Ok(entries) = fs::read_dir(base_dir) else {
         return 0.65;

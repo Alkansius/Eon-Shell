@@ -4,7 +4,8 @@
 mod wayland;
 
 use eon_services::{
-    discover_applications, read_audio, start_notification_server, SystemBusClient, SystemSnapshot,
+    discover_applications, load_pinned_apps, read_audio, start_notification_server,
+    SystemBusClient, SystemSnapshot,
 };
 use eon_theme::Theme;
 use eon_ui::{ActivePanel, ShellRenderer, ShellState};
@@ -169,7 +170,8 @@ fn main() {
 
     let snapshot = SystemSnapshot::capture();
     let apps = discover_applications(25);
-    let mut state = ShellState::new(cfg.panel, snapshot, apps);
+    let pinned_apps = load_pinned_apps();
+    let mut state = ShellState::new(cfg.panel, snapshot, apps, pinned_apps);
     if cfg.demo_notifications {
         state.with_demo_notifications();
     }

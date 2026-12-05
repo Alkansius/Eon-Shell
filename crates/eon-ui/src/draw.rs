@@ -392,76 +392,18 @@ pub fn draw_search_icon(pixmap: &mut Pixmap, cx: f32, cy: f32, size: f32, color:
     stroke_line(pixmap, cx + start * 0.5, cy + start * 0.5, cx + end, cy + end, sw, color);
 }
 
-/// Draws stylized geometric dock icons matching the 5 pinned favorites + launcher.
-pub fn draw_dock_favorite_glyph(
-    pixmap: &mut Pixmap,
-    index: usize,
-    cx: f32,
-    cy: f32,
-    radius: f32,
-    white: Rgba,
-) {
-    match index {
-        // 0: Browser globe/ring (Chrome-inspired multi-tone orb)
-        0 => {
-            fill_circle(pixmap, cx, cy, radius * 0.62, Rgba(66, 133, 244, 240));
-            stroke_arc(pixmap, cx, cy, radius * 0.48, -155.0, -25.0, radius * 0.26, Rgba(234, 67, 53, 255));
-            stroke_arc(pixmap, cx, cy, radius * 0.48, -20.0, 95.0, radius * 0.26, Rgba(251, 188, 5, 255));
-            stroke_arc(pixmap, cx, cy, radius * 0.48, 100.0, 200.0, radius * 0.26, Rgba(52, 168, 83, 255));
-            fill_circle(pixmap, cx, cy, radius * 0.26, white);
-            fill_circle(pixmap, cx, cy, radius * 0.18, Rgba(66, 133, 244, 255));
-        }
-        // 1: Files folder
-        1 => {
-            let fw = radius * 1.18;
-            let fh = radius * 0.84;
-            let tab = Rect::new(cx - fw * 0.5, cy - fh * 0.5, fw * 0.46, fh * 0.34);
-            fill_rounded_rect(pixmap, tab, [4.0; 4], Rgba(41, 152, 216, 255));
-            let body = Rect::new(cx - fw * 0.5, cy - fh * 0.34, fw, fh * 0.84);
-            fill_rounded_rect(pixmap, body, [5.0; 4], Rgba(68, 186, 242, 255));
-            stroke_line(
-                pixmap,
-                cx - fw * 0.24,
-                cy + fh * 0.06,
-                cx + fw * 0.24,
-                cy + fh * 0.06,
-                2.2,
-                white.with_alpha(200),
-            );
-        }
-        // 2: Messages / chat bubbles
-        2 => {
-            let b1 = Rect::new(cx - radius * 0.55, cy - radius * 0.42, radius * 0.82, radius * 0.56);
-            fill_rounded_rect(pixmap, b1, [6.0; 4], Rgba(74, 158, 224, 255));
-            let b2 = Rect::new(cx - radius * 0.22, cy - radius * 0.08, radius * 0.78, radius * 0.54);
-            fill_rounded_rect(pixmap, b2, [6.0; 4], Rgba(110, 202, 232, 245));
-        }
-        // 3: Terminal `>_`
-        3 => {
-            let box_r = Rect::new(cx - radius * 0.56, cy - radius * 0.44, radius * 1.12, radius * 0.88);
-            fill_rounded_rect(pixmap, box_r, [6.0; 4], Rgba(34, 42, 48, 255));
-            stroke_rounded_rect(pixmap, box_r, [6.0; 4], 1.6, Rgba(124, 198, 206, 230));
-            let sw = 2.4;
-            stroke_line(pixmap, cx - radius * 0.30, cy - radius * 0.16, cx - radius * 0.08, cy, sw, Rgba(77, 196, 99, 255));
-            stroke_line(pixmap, cx - radius * 0.30, cy + radius * 0.16, cx - radius * 0.08, cy, sw, Rgba(77, 196, 99, 255));
-            stroke_line(pixmap, cx + radius * 0.04, cy + radius * 0.18, cx + radius * 0.32, cy + radius * 0.18, sw, white);
-        }
-        // 4: Settings / Phone dialer green badge
-        _ => {
-            fill_circle(pixmap, cx, cy, radius * 0.56, Rgba(36, 178, 136, 255));
-            stroke_circle(pixmap, cx, cy, radius * 0.26, 2.8, white);
-            for i in 0..6 {
-                let a = (i as f32) * PI / 3.0;
-                fill_circle(
-                    pixmap,
-                    cx + radius * 0.34 * a.cos(),
-                    cy + radius * 0.34 * a.sin(),
-                    2.6,
-                    white,
-                );
-            }
-        }
-    }
+pub fn draw_plus_icon(pixmap: &mut Pixmap, cx: f32, cy: f32, size: f32, color: Rgba) {
+    let r = size * 0.34;
+    let sw = (size * 0.14).max(1.4);
+    stroke_line(pixmap, cx - r, cy, cx + r, cy, sw, color);
+    stroke_line(pixmap, cx, cy - r, cx, cy + r, sw, color);
+}
+
+pub fn draw_check_icon(pixmap: &mut Pixmap, cx: f32, cy: f32, size: f32, color: Rgba) {
+    let r = size * 0.34;
+    let sw = (size * 0.15).max(1.5);
+    stroke_line(pixmap, cx - r * 0.9, cy + r * 0.05, cx - r * 0.15, cy + r * 0.72, sw, color);
+    stroke_line(pixmap, cx - r * 0.15, cy + r * 0.72, cx + r * 0.95, cy - r * 0.65, sw, color);
 }
 
 /// Draws the Eon/Ubuntu-inspired circular launcher emblem at the bottom of the dock.

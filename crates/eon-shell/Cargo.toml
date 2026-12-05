@@ -9,6 +9,7 @@ eon-theme = { path = "../eon-theme" }
 eon-services = { path = "../eon-services" }
 eon-ui = { path = "../eon-ui" }
 smithay-client-toolkit.workspace = true
+wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 calloop.workspace = true
 tiny-skia.workspace = true
 log.workspace = true
