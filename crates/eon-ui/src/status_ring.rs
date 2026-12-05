@@ -4,7 +4,7 @@
 //! - Bottom-right dashed segments (`#A8B540`): Devices (BT, camera, microphone)
 //! - Center readout: live `HH:MM` + keyboard layout (`En`)
 
-use crate::draw::{draw_power_icon, fill_circle, stroke_arc, Rect};
+use crate::draw::{draw_power_icon, fill_circle, stroke_arc, stroke_circle, Rect};
 use crate::text::TextEngine;
 use eon_services::SystemSnapshot;
 use eon_theme::{Rgba, Theme};
@@ -44,6 +44,23 @@ pub fn draw_status_ring(
                 Rgba(255, 255, 255, 22)
             },
         );
+    }
+
+    if is_open {
+        // Figma Desktop active Control Center state: solid teal (or crimson armed) ring + Shutdown icon
+        let ring_col = if power_confirm_armed {
+            theme.danger_border
+        } else {
+            theme.accent_teal
+        };
+        stroke_circle(pixmap, cx, cy, radius, sw, ring_col);
+        let icon_color = if power_confirm_armed || hovered {
+            theme.ring_privacy_alert
+        } else {
+            theme.text_primary
+        };
+        draw_power_icon(pixmap, cx, cy, bounds.w * 0.44, icon_color);
+        return;
     }
 
     // 1. Left half: Battery arc (94 deg -> 266 deg, i.e., bottom-to-top on the left side)
@@ -105,40 +122,31 @@ pub fn draw_status_ring(
         );
     }
 
-    // 4. Center: Shutdown / Power icon when Control Center is open, live clock when closed.
-    if is_open {
-        let icon_color = if power_confirm_armed || hovered {
-            theme.ring_privacy_alert
-        } else {
-            theme.text_primary
-        };
-        draw_power_icon(pixmap, cx, cy, bounds.w * 0.42, icon_color);
-    } else {
-        let time_size = 16.5 * scale;
-        let lang_size = 11.5 * scale;
-        let text_w = bounds.w - sw * 2.2;
-        let text_x = bounds.x + sw * 1.1;
-        text.draw_text(
-            pixmap,
-            &snap.time_hhmm,
-            text_x,
-            cy - time_size * 0.96,
-            text_w,
-            time_size,
-            true,
-            true,
-            theme.text_primary,
-        );
-        text.draw_text(
-            pixmap,
-            &snap.keyboard_layout,
-            text_x,
-            cy + lang_size * 0.25,
-            text_w,
-            lang_size,
-            false,
-            true,
-            theme.text_secondary,
-        );
-    }
+    // 4. Center: live time + keyboard layout
+    let time_size = 16.5 * scale;
+    let lang_size = 11.5 * scale;
+    let text_w = bounds.w - sw * 2.2;
+    let text_x = bounds.x + sw * 1.1;
+    text.draw_text(
+        pixmap,
+        &snap.time_hhmm,
+        text_x,
+        cy - time_size * 0.96,
+        text_w,
+        time_size,
+        true,
+        true,
+        theme.text_primary,
+    );
+    text.draw_text(
+        pixmap,
+        &snap.keyboard_layout,
+        text_x,
+        cy + lang_size * 0.25,
+        text_w,
+        lang_size,
+        false,
+        true,
+        theme.text_secondary,
+    );
 }

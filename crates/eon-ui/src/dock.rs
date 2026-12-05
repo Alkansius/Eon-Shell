@@ -2,7 +2,8 @@
 //! Displays ONLY user-pinned applications and dynamically running Wayland apps.
 
 use crate::draw::{
-    draw_launcher_emblem, fill_circle, fill_rounded_rect, stroke_circle, stroke_line, Rect,
+    draw_launcher_emblem, draw_logout_icon, draw_reboot_icon, fill_circle, fill_rounded_rect,
+    stroke_circle, stroke_line, Rect,
 };
 use crate::status_ring::draw_status_ring;
 use crate::text::TextEngine;
@@ -46,10 +47,19 @@ pub fn render_dock(
     }
 
     let dock_items = state.dock_items();
+    let cc_open = state.active_panel == ActivePanel::ControlCenter;
     let ring_size = Theme::STATUS_RING_SIZE * scale;
+    let sys_btn_size = 46.0 * scale;
+    let sys_gap = 10.0 * scale;
     let icon_size = Theme::FAV_ICON_SIZE * scale;
     let pad_v = 13.0 * scale;
-    let available_mid = (dock_bounds.h - ring_size * 2.0 - pad_v * 2.0 - 36.0 * scale).max(0.0);
+    let top_cluster_h = if cc_open {
+        ring_size + (sys_btn_size + sys_gap) * 2.0
+    } else {
+        ring_size
+    };
+    let available_mid =
+        (dock_bounds.h - top_cluster_h - ring_size - pad_v * 2.0 - 36.0 * scale).max(0.0);
     let max_fit = ((available_mid + 10.0 * scale) / (icon_size + 10.0 * scale)).floor() as usize;
     let visible_count = dock_items.len().min(max_fit);
 
@@ -73,6 +83,49 @@ pub fn render_dock(
             },
             ..Default::default()
         })
+        .unwrap();
+
+    let mut top_children = vec![status_node];
+    let (reboot_node, logout_node) = if cc_open {
+        let rb = tree
+            .new_leaf(Style {
+                size: Size {
+                    width: length(sys_btn_size),
+                    height: length(sys_btn_size),
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        let lo = tree
+            .new_leaf(Style {
+                size: Size {
+                    width: length(sys_btn_size),
+                    height: length(sys_btn_size),
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        top_children.push(rb);
+        top_children.push(lo);
+        (Some(rb), Some(lo))
+    } else {
+        (None, None)
+    };
+
+    let top_group = tree
+        .new_with_children(
+            Style {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+                align_items: Some(AlignItems::Center),
+                gap: Size {
+                    width: length(0.0_f32),
+                    height: length(sys_gap),
+                },
+                ..Default::default()
+            },
+            &top_children,
+        )
         .unwrap();
 
     let spacer_node = tree
@@ -146,7 +199,7 @@ pub fn render_dock(
                 },
                 ..Default::default()
             },
-            &[status_node, spacer_node, fav_group, launcher_node],
+            &[top_group, spacer_node, fav_group, launcher_node],
         )
         .unwrap();
 
@@ -169,9 +222,11 @@ pub fn render_dock(
         )
     };
 
-    // 1. Top `system status module` ring (Clock when closed -> Power button when Control Center is open)
-    let status_rect = node_rect(status_node, dock_bounds.x, dock_bounds.y);
-    let cc_open = state.active_panel == ActivePanel::ControlCenter;
+    // 1. Top `system status module` ring (Clock when closed -> Power, Reboot & Logout cluster when open)
+    let top_layout = tree.layout(top_group).unwrap();
+    let tx = dock_bounds.x + top_layout.location.x;
+    let ty = dock_bounds.y + top_layout.location.y;
+    let status_rect = node_rect(status_node, tx, ty);
     let status_hit = if cc_open {
         HitTarget::PowerAction
     } else {
@@ -189,6 +244,78 @@ pub fn render_dock(
         state.power_confirm_armed,
     );
     hits.push((status_rect, status_hit));
+
+    if let Some(rb) = reboot_node {
+        let rb_rect = node_rect(rb, tx, ty);
+        let rb_hovered = state.hovered == Some(HitTarget::RebootAction);
+        fill_circle(
+            pixmap,
+            rb_rect.center().0,
+            rb_rect.center().1,
+            rb_rect.w * 0.5,
+            if rb_hovered {
+                theme.pill_active_fill
+            } else {
+                theme.fav_fill
+            },
+        );
+        stroke_circle(
+            pixmap,
+            rb_rect.center().0,
+            rb_rect.center().1,
+            rb_rect.w * 0.5 - 0.7 * scale,
+            1.4 * scale,
+            if rb_hovered {
+                theme.accent_teal
+            } else {
+                theme.fav_border
+            },
+        );
+        draw_reboot_icon(
+            pixmap,
+            rb_rect.center().0,
+            rb_rect.center().1,
+            23.0 * scale,
+            theme.text_primary,
+        );
+        hits.push((rb_rect, HitTarget::RebootAction));
+    }
+
+    if let Some(lo) = logout_node {
+        let lo_rect = node_rect(lo, tx, ty);
+        let lo_hovered = state.hovered == Some(HitTarget::LogoutAction);
+        fill_circle(
+            pixmap,
+            lo_rect.center().0,
+            lo_rect.center().1,
+            lo_rect.w * 0.5,
+            if lo_hovered {
+                theme.pill_active_fill
+            } else {
+                theme.fav_fill
+            },
+        );
+        stroke_circle(
+            pixmap,
+            lo_rect.center().0,
+            lo_rect.center().1,
+            lo_rect.w * 0.5 - 0.7 * scale,
+            1.4 * scale,
+            if lo_hovered {
+                theme.accent_teal
+            } else {
+                theme.fav_border
+            },
+        );
+        draw_logout_icon(
+            pixmap,
+            lo_rect.center().0,
+            lo_rect.center().1,
+            22.0 * scale,
+            theme.text_primary,
+        );
+        hits.push((lo_rect, HitTarget::LogoutAction));
+    }
 
     // 2. Dynamic Dock items (user-pinned and live running apps only)
     let fav_group_layout = tree.layout(fav_group).unwrap();

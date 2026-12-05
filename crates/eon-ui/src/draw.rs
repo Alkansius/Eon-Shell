@@ -371,6 +371,34 @@ pub fn draw_reboot_icon(pixmap: &mut Pixmap, cx: f32, cy: f32, size: f32, color:
     stroke_line(pixmap, ax, ay, ax + r * 0.06, ay - r * 0.34, sw, color);
 }
 
+pub fn draw_logout_icon(pixmap: &mut Pixmap, cx: f32, cy: f32, size: f32, color: Rgba) {
+    let r = size * 0.38;
+    let sw = (size * 0.12).max(1.5);
+    let left = cx - r * 0.85;
+    let mid_x = cx + r * 0.05;
+    let right = cx + r * 0.90;
+    // Door frame on left
+    let mut pb = PathBuilder::new();
+    pb.move_to(mid_x, cy - r * 0.78);
+    pb.line_to(left, cy - r * 0.78);
+    pb.line_to(left, cy + r * 0.78);
+    pb.line_to(mid_x, cy + r * 0.78);
+    if let Some(path) = pb.finish() {
+        let paint = solid_paint(color);
+        let stroke = Stroke {
+            width: sw,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        };
+        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+    // Rightward exit arrow
+    stroke_line(pixmap, cx - r * 0.20, cy, right, cy, sw, color);
+    stroke_line(pixmap, right - r * 0.38, cy - r * 0.36, right, cy, sw, color);
+    stroke_line(pixmap, right - r * 0.38, cy + r * 0.36, right, cy, sw, color);
+}
+
 pub fn draw_battery_icon(pixmap: &mut Pixmap, cx: f32, cy: f32, size: f32, percent: u8, color: Rgba) {
     let w = size * 0.92;
     let h = size * 0.50;

@@ -2,8 +2,8 @@
 
 use crate::draw::{
     draw_battery_icon, draw_bluetooth_icon, draw_dnd_icon, draw_night_light_icon,
-    draw_perf_icon, draw_reboot_icon, draw_volume_icon, draw_wifi_icon, fill_circle,
-    fill_rounded_rect, stroke_circle, stroke_line, stroke_rounded_rect, Rect,
+    draw_perf_icon, draw_volume_icon, draw_wifi_icon, fill_circle, fill_rounded_rect,
+    stroke_circle, stroke_line, stroke_rounded_rect, Rect,
 };
 use crate::text::TextEngine;
 use crate::{HitTarget, ShellState};
@@ -28,15 +28,15 @@ pub fn render_control_center(
     let w = drawer_bounds.w;
     let r = theme.card_radius * scale;
 
-    // 1. Header strip (height 102 * scale): Clock + status icons on top, Reboot/Power right below clock.
-    let header_rect = Rect::new(drawer_bounds.x, drawer_bounds.y, w, 102.0 * scale);
+    // 1. Header strip (height 69 * scale): Clock + Date on left, status icons + collapse on right.
+    let header_rect = Rect::new(drawer_bounds.x, drawer_bounds.y, w, 69.0 * scale);
     fill_rounded_rect(pixmap, header_rect, [0.0, 0.0, r, 0.0], theme.card_surface);
 
     text.draw_text(
         pixmap,
         &state.snapshot.time_hhmm,
         header_rect.x + 15.0 * scale,
-        header_rect.y + 12.0 * scale,
+        header_rect.y + 15.0 * scale,
         92.0 * scale,
         28.0 * scale,
         true,
@@ -47,7 +47,7 @@ pub fn render_control_center(
         pixmap,
         &state.snapshot.date_dmy,
         header_rect.x + 108.0 * scale,
-        header_rect.y + 20.0 * scale,
+        header_rect.y + 23.0 * scale,
         105.0 * scale,
         16.0 * scale,
         false,
@@ -56,7 +56,7 @@ pub fn render_control_center(
     );
 
     // Compact status indicators + collapse button aligned neatly at the header top-right.
-    let status_cy = header_rect.y + 28.0 * scale;
+    let status_cy = header_rect.y + header_rect.h * 0.5;
     draw_wifi_icon(
         pixmap,
         header_rect.x + w - 116.0 * scale,
@@ -124,22 +124,6 @@ pub fn render_control_center(
     stroke_line(pixmap, ccx + arm * 0.45, ccy - arm, ccx - arm * 0.55, ccy, 1.8, theme.text_primary);
     stroke_line(pixmap, ccx - arm * 0.55, ccy, ccx + arm * 0.45, ccy + arm, 1.8, theme.text_primary);
     hits.push((close_rect, HitTarget::ToggleControlCenter));
-
-    // Restart pill directly below the clock (Shutdown lives in the Dock status ring while open).
-    let btn_y = header_rect.y + 56.0 * scale;
-    let btn_h = 32.0 * scale;
-    let reboot_rect = Rect::new(header_rect.x + 15.0 * scale, btn_y, 112.0 * scale, btn_h);
-    draw_header_action_pill(
-        pixmap,
-        text,
-        reboot_rect,
-        "Restart",
-        false,
-        state.hovered == Some(HitTarget::RebootAction),
-        theme,
-        scale,
-    );
-    hits.push((reboot_rect, HitTarget::RebootAction));
 
     // 2. "Control center" label + card
     let cc_label_y = header_rect.y + header_rect.h + 10.0 * scale;
@@ -630,52 +614,4 @@ fn draw_slider(pixmap: &mut Pixmap, track: Rect, value: f32, theme: &Theme, scal
         let fill_rect = Rect::new(track.x + pad, track.y + pad, fill_w, fill_h);
         fill_rounded_rect(pixmap, fill_rect, [fill_h * 0.5; 4], theme.slider_fill);
     }
-}
-
-fn draw_header_action_pill(
-    pixmap: &mut Pixmap,
-    text: &mut TextEngine,
-    rect: Rect,
-    label: &str,
-    armed: bool,
-    hovered: bool,
-    theme: &Theme,
-    scale: f32,
-) {
-    let radius = rect.h * 0.5;
-    let fill = if armed {
-        theme.danger_fill
-    } else if hovered {
-        theme.pill_active_fill
-    } else {
-        Rgba(255, 255, 255, 20)
-    };
-    let border = if armed {
-        theme.danger_border
-    } else if hovered {
-        theme.accent_teal
-    } else {
-        theme.accent_teal.with_alpha(110)
-    };
-    fill_rounded_rect(pixmap, rect, [radius; 4], fill);
-    stroke_rounded_rect(pixmap, rect, [radius; 4], 1.1, border);
-    let icon_x = rect.x + 17.0 * scale;
-    let icon_y = rect.center().1;
-    let icon_col = if armed {
-        theme.ring_privacy_alert
-    } else {
-        theme.text_primary
-    };
-    draw_reboot_icon(pixmap, icon_x, icon_y, 15.0 * scale, icon_col);
-    text.draw_text(
-        pixmap,
-        label,
-        rect.x + 30.0 * scale,
-        rect.y + 8.0 * scale,
-        rect.w - 38.0 * scale,
-        13.0 * scale,
-        true,
-        false,
-        theme.text_primary,
-    );
 }

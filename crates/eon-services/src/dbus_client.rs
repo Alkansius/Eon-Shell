@@ -30,6 +30,7 @@ pub enum ServiceCommand {
     SetMute(bool),
     RequestPowerOff,
     RequestReboot,
+    RequestLogout,
     RefreshDbus,
 }
 
@@ -175,6 +176,44 @@ impl SystemBusClient {
         proxy
             .call::<_, _, ()>("Suspend", &(true,))
             .map_err(|e| format!("login1 Suspend failed: {e}"))
+    }
+
+    pub fn request_logout(&self) -> Result<(), String> {
+        if let Ok(pid) = std::env::var("LABWC_PID") {
+            let trimmed = pid.trim();
+            if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
+                let status = std::process::Command::new("kill")
+                    .args(["-TERM", trimmed])
+                    .status()
+                    .map_err(|e| format!("failed to signal compositor pid {trimmed}: {e}"))?;
+                if status.success() {
+                    return Ok(());
+                }
+            }
+        }
+        if let Ok(session_id) = std::env::var("XDG_SESSION_ID") {
+            let trimmed = session_id.trim();
+            if !trimmed.is_empty() {
+                let status = std::process::Command::new("loginctl")
+                    .args(["terminate-session", trimmed])
+                    .status()
+                    .map_err(|e| format!("failed to terminate session {trimmed}: {e}"))?;
+                if status.success() {
+                    return Ok(());
+                }
+            }
+        }
+        let conn = self.conn.as_ref().ok_or("system D-Bus not connected")?;
+        let proxy = Proxy::new(
+            conn,
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1/session/auto",
+            "org.freedesktop.login1.Session",
+        )
+        .map_err(|e| format!("login1 session proxy error: {e}"))?;
+        proxy
+            .call::<_, _, ()>("Terminate", &())
+            .map_err(|e| format!("login1 Terminate failed: {e}"))
     }
 }
 

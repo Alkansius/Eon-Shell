@@ -299,6 +299,10 @@ impl EonApp {
                 log::info!("Requesting systemd-logind Reboot");
                 let _ = self.service_tx.send(ServiceCommand::RequestReboot);
             }
+            ShellAction::RequestLogout => {
+                log::info!("Requesting session Logout back to Login screen");
+                let _ = self.service_tx.send(ServiceCommand::RequestLogout);
+            }
         }
     }
 
@@ -375,6 +379,7 @@ fn spawn_dbus_worker(
                     ServiceCommand::SetMute(muted) => set_mute(muted),
                     ServiceCommand::RequestPowerOff => client.request_power_off(),
                     ServiceCommand::RequestReboot => client.request_reboot(),
+                    ServiceCommand::RequestLogout => client.request_logout(),
                     ServiceCommand::RefreshDbus => {
                         should_refresh = true;
                         Ok(())

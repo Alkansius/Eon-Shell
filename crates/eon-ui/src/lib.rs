@@ -73,6 +73,7 @@ pub enum HitTarget {
     DismissNotification(u32),
     ClearNotifications,
     RebootAction,
+    LogoutAction,
     PowerAction,
     SearchBar,
 }
@@ -109,6 +110,7 @@ pub enum ShellAction {
     PowerPrompted,
     RequestPowerOff,
     RequestReboot,
+    RequestLogout,
 }
 
 /// Complete mutable UI state of Eon-Shell.
@@ -811,6 +813,7 @@ impl ShellRenderer {
                 Some(ShellAction::ClearNotifications)
             }
             HitTarget::RebootAction => Some(ShellAction::RequestReboot),
+            HitTarget::LogoutAction => Some(ShellAction::RequestLogout),
             HitTarget::PowerAction => {
                 if state.power_confirm_armed {
                     state.power_confirm_armed = false;
@@ -1226,13 +1229,32 @@ mod tests {
         let (w, h) = renderer.preferred_size(&state, 1080);
         let _ = renderer.render(&state, w, h);
 
+        // Top Dock status ring turns into Shutdown, with Reboot & Logout directly below it.
         let power_rect = renderer
             .hit_regions
             .iter()
             .find(|(_, t)| *t == HitTarget::PowerAction)
             .map(|(r, _)| *r)
             .expect("PowerAction in Dock ring when ControlCenter is open");
+        let reboot_rect = renderer
+            .hit_regions
+            .iter()
+            .find(|(_, t)| *t == HitTarget::RebootAction)
+            .map(|(r, _)| *r)
+            .expect("RebootAction below Dock ring when ControlCenter is open");
+        let logout_rect = renderer
+            .hit_regions
+            .iter()
+            .find(|(_, t)| *t == HitTarget::LogoutAction)
+            .map(|(r, _)| *r)
+            .expect("LogoutAction below Reboot when ControlCenter is open");
         assert!(power_rect.x > 400.0);
+        assert!(reboot_rect.y > power_rect.y);
+        assert!(logout_rect.y > reboot_rect.y);
+
+        let logout =
+            renderer.handle_click(&mut state, logout_rect.center().0, logout_rect.center().1);
+        assert_eq!(logout, Some(ShellAction::RequestLogout));
 
         let armed = renderer.handle_click(&mut state, power_rect.center().0, power_rect.center().1);
         assert_eq!(armed, Some(ShellAction::PowerPrompted));
