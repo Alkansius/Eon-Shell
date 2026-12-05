@@ -160,7 +160,7 @@ fn main() {
     let startup_cmd = if cfg.no_systemd {
         "eon-shell --layer-shell"
     } else {
-        "dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE && systemctl --user start --wait eon-session.target"
+        "systemctl --user --no-block start eon-session.target"
     };
 
     if cfg.dry_run {

@@ -10,8 +10,8 @@ use eon_services::{
     ServiceCommand, ServiceEvent, SystemBusClient,
 };
 use eon_theme::Theme;
-use eon_ui::draw::rgba_to_bgra_into;
-use eon_ui::{ShellAction, ShellRenderer, ShellState};
+use eon_ui::draw::{render_desktop_wallpaper, rgba_to_bgra_into};
+use eon_ui::{ActivePanel, ShellAction, ShellRenderer, ShellState};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
@@ -54,6 +54,10 @@ struct EonApp {
     shm: Shm,
     pool: SlotPool,
     surface_kind: Option<SurfaceKind>,
+    bg_layer: Option<LayerSurface>,
+    bg_pool: Option<SlotPool>,
+    bg_width: u32,
+    bg_height: u32,
     pointer: Option<wl_pointer::WlPointer>,
     renderer: ShellRenderer,
     shell: ShellState,
@@ -70,6 +74,54 @@ impl EonApp {
         match self.surface_kind.as_ref()? {
             SurfaceKind::Layer(l) => Some(l.wl_surface()),
             SurfaceKind::PreviewWindow(w) => Some(w.wl_surface()),
+        }
+    }
+
+    fn is_bg_surface(&self, surface: &wl_surface::WlSurface) -> bool {
+        self.bg_layer
+            .as_ref()
+            .is_some_and(|bg| bg.wl_surface() == surface)
+    }
+
+    fn draw_wallpaper(&mut self, w: u32, h: u32) {
+        let w = w.max(1);
+        let h = h.max(1);
+        if w == self.bg_width && h == self.bg_height && self.bg_pool.is_some() {
+            return;
+        }
+        let byte_len = (w * h * 4) as usize;
+        if self.bg_pool.is_none() {
+            match SlotPool::new(byte_len.max(1024 * 64), &self.shm) {
+                Ok(pool) => self.bg_pool = Some(pool),
+                Err(e) => {
+                    log::warn!("Failed to create wallpaper wl_shm pool: {e}");
+                    return;
+                }
+            }
+        }
+        let Some(pool) = self.bg_pool.as_mut() else {
+            return;
+        };
+        if pool.len() < byte_len {
+            let _ = pool.resize(byte_len);
+        }
+        let Ok((buffer, canvas)) =
+            pool.create_buffer(w as i32, h as i32, (w * 4) as i32, wl_shm::Format::Argb8888)
+        else {
+            log::warn!("Failed to allocate wallpaper buffer ({w}x{h})");
+            return;
+        };
+
+        let pixmap = render_desktop_wallpaper(w, h);
+        rgba_to_bgra_into(&pixmap, canvas);
+
+        if let Some(bg) = self.bg_layer.as_ref() {
+            let surface = bg.wl_surface();
+            surface.attach(Some(buffer.wl_buffer()), 0, 0);
+            surface.damage_buffer(0, 0, w as i32, h as i32);
+            surface.commit();
+            self.bg_width = w;
+            self.bg_height = h;
         }
     }
 
@@ -308,6 +360,10 @@ pub fn run_wayland(
         shm,
         pool,
         surface_kind: None,
+        bg_layer: None,
+        bg_pool: None,
+        bg_width: 0,
+        bg_height: 0,
         pointer: None,
         renderer,
         shell,
@@ -330,6 +386,20 @@ pub fn run_wayland(
     if use_layer_shell {
         match LayerShell::bind(&globals, &qh) {
             Ok(layer_shell) => {
+                let bg_surface = compositor.create_surface(&qh);
+                let bg_layer = layer_shell.create_layer_surface(
+                    &qh,
+                    bg_surface,
+                    Layer::Background,
+                    Some("eon-wallpaper"),
+                    None,
+                );
+                bg_layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+                bg_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                bg_layer.set_exclusive_zone(-1);
+                bg_layer.commit();
+                app.bg_layer = Some(bg_layer);
+
                 let layer = layer_shell.create_layer_surface(
                     &qh,
                     wl_surface,
@@ -499,7 +569,11 @@ impl OutputHandler for EonApp {
 }
 
 impl LayerShellHandler for EonApp {
-    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _layer: &LayerSurface) {
+    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self.is_bg_surface(layer.wl_surface()) {
+            self.bg_layer = None;
+            return;
+        }
         self.exit = true;
     }
 
@@ -507,10 +581,14 @@ impl LayerShellHandler for EonApp {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _layer: &LayerSurface,
+        layer: &LayerSurface,
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        if self.is_bg_surface(layer.wl_surface()) {
+            self.draw_wallpaper(configure.new_size.0.max(1), configure.new_size.1.max(1));
+            return;
+        }
         if configure.new_size.1 > 0 {
             self.height = self.height_override.unwrap_or(configure.new_size.1);
         }
@@ -597,6 +675,16 @@ impl PointerHandler for EonApp {
         events: &[PointerEvent],
     ) {
         for event in events {
+            if self.is_bg_surface(&event.surface) {
+                if matches!(event.kind, PointerEventKind::Press { button, .. } if button == BTN_LEFT)
+                    && self.shell.active_panel != ActivePanel::DockOnly
+                {
+                    self.shell.active_panel = ActivePanel::DockOnly;
+                    self.shell.dirty = true;
+                    self.sync_surface_size();
+                }
+                continue;
+            }
             let (x, y) = (event.position.0 as f32, event.position.1 as f32);
             match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {

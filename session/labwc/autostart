@@ -1,0 +1,2 @@
+#!/bin/sh
+systemctl --user --no-block start eon-session.target

@@ -1,0 +1,2 @@
+#!/bin/sh
+systemctl --user stop eon-session.target graphical-session.target

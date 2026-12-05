@@ -4,7 +4,8 @@
 use eon_theme::Rgba;
 use std::f32::consts::PI;
 use tiny_skia::{
-    FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform,
+    FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path, PathBuilder, Pixmap,
+    Point, SpreadMode, Stroke, Transform,
 };
 
 /// Axis-aligned rectangle in logical surface pixels.
@@ -474,5 +475,89 @@ pub fn draw_launcher_emblem(pixmap: &mut Pixmap, cx: f32, cy: f32, radius: f32, 
         let dy = cy + radius * 0.44 * a.sin();
         fill_circle(pixmap, dx, dy, radius * 0.14, Rgba(10, 14, 16, 255));
         fill_circle(pixmap, dx, dy, radius * 0.10, dot_color);
+    }
+}
+
+/// Renders a crisp Eon-10 dark teal wave desktop wallpaper without any text or clock.
+pub fn render_desktop_wallpaper(width: u32, height: u32) -> Pixmap {
+    let w = width.max(1);
+    let h = height.max(1);
+    let mut pixmap = Pixmap::new(w, h).expect("valid wallpaper dimensions");
+    let fw = w as f32;
+    let fh = h as f32;
+
+    // 1. Deep nocturnal base gradient (#070A0F -> #0C131C).
+    if let Some(bg) = LinearGradient::new(
+        Point::from_xy(0.0, 0.0),
+        Point::from_xy(fw, fh),
+        vec![
+            GradientStop::new(0.0, Rgba(7, 10, 15, 255).to_tiny_skia()),
+            GradientStop::new(0.55, Rgba(9, 15, 23, 255).to_tiny_skia()),
+            GradientStop::new(1.0, Rgba(12, 19, 28, 255).to_tiny_skia()),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) {
+        let mut paint = Paint::default();
+        paint.shader = bg;
+        if let Some(rect) = tiny_skia::Rect::from_xywh(0.0, 0.0, fw, fh) {
+            pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+        }
+    }
+
+    // Helper for smooth cubic wave layers anchored along the bottom edge.
+    let fill_wave = |pm: &mut Pixmap,
+                     y_start: f32,
+                     c1x: f32,
+                     c1y: f32,
+                     c2x: f32,
+                     c2y: f32,
+                     y_end: f32,
+                     color: Rgba| {
+        let mut pb = PathBuilder::new();
+        pb.move_to(0.0, fh);
+        pb.line_to(0.0, fh * y_start);
+        pb.cubic_to(fw * c1x, fh * c1y, fw * c2x, fh * c2y, fw, fh * y_end);
+        pb.line_to(fw, fh);
+        pb.close();
+        if let Some(path) = pb.finish() {
+            let paint = solid_paint(color);
+            pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+    };
+
+    // 2. Layered deep-teal wave volumes (#103842, #1F6B76) + soft #40AEB5 upper crest.
+    fill_wave(&mut pixmap, 0.72, 0.28, 0.44, 0.64, 0.86, 0.48, Rgba(16, 56, 66, 175));
+    fill_wave(&mut pixmap, 0.84, 0.34, 0.60, 0.68, 0.36, 0.66, Rgba(31, 107, 118, 125));
+    fill_wave(&mut pixmap, 0.90, 0.24, 0.76, 0.60, 0.94, 0.78, Rgba(64, 174, 181, 48));
+
+    // 3. Subtle luminous #40AEB5 horizon ribbon along the primary wave crest.
+    let mut ribbon = PathBuilder::new();
+    ribbon.move_to(0.0, fh * 0.72);
+    ribbon.cubic_to(fw * 0.28, fh * 0.44, fw * 0.64, fh * 0.86, fw, fh * 0.48);
+    if let Some(path) = ribbon.finish() {
+        let stroke = Stroke {
+            width: (fh * 0.004).clamp(1.5, 4.0),
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        };
+        let paint = solid_paint(Rgba(64, 174, 181, 140));
+        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+
+    pixmap
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_non_empty_desktop_wallpaper() {
+        let pm = render_desktop_wallpaper(320, 180);
+        assert_eq!(pm.width(), 320);
+        assert_eq!(pm.height(), 180);
+        assert!(pm.data().iter().any(|&b| b != 0));
     }
 }
