@@ -1,0 +1,10 @@
+[package]
+name = "eon-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared telemetry, Unix-socket IPC, and styling helpers for EON-DE modules"
+
+[dependencies]
+gtk4.workspace = true
+libadwaita.workspace = true

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="56" height="16" viewBox="0 0 56 16">
+  <defs>
+    <radialGradient id="glow" cx="100%" cy="0%" r="100%" fx="100%" fy="0%">
+      <stop offset="0%" stop-color="#ff2e63" stop-opacity="0.95"/>
+      <stop offset="30%" stop-color="#e11d48" stop-opacity="0.65"/>
+      <stop offset="65%" stop-color="#be123c" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#be123c" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="tr-clip">
+      <path d="M0,0 H48 A8,8 0 0 1 56,8 V16 H0 Z"/>
+    </clipPath>
+  </defs>
+  <rect width="56" height="16" fill="url(#glow)" clip-path="url(#tr-clip)"/>
+  <path d="M44.5 5l5 5M49.5 5l-5 5" stroke="#ffffff" stroke-opacity="0.88" stroke-width="1.35" stroke-linecap="round"/>
+</svg>

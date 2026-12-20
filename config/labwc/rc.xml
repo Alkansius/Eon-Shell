@@ -1,0 +1,153 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <core>
+    <decoration>server</decoration>
+    <gap>8</gap>
+    <adaptiveSync>no</adaptiveSync>
+    <reuseOutputMode>no</reuseOutputMode>
+    <xwaylandPersistence>no</xwaylandPersistence>
+  </core>
+
+  <theme>
+    <name>EON-Dark</name>
+    <titlebar>
+      <layout>iconify:close</layout>
+      <showTitle>no</showTitle>
+    </titlebar>
+    <cornerRadius>8</cornerRadius>
+    <keepBorder>yes</keepBorder>
+    <maximizedDecoration>titlebar</maximizedDecoration>
+    <dropShadows>yes</dropShadows>
+    <dropShadowsOnTiled>no</dropShadowsOnTiled>
+    <font name="Inter" size="10" />
+    <font place="ActiveWindow" name="Inter" size="10" weight="semibold" />
+    <font place="InactiveWindow" name="Inter" size="10" />
+  </theme>
+
+  <windowSwitcher preview="yes" outlines="yes">
+    <osd show="yes" />
+    <fields>
+      <field content="icon" width="5%" />
+      <field content="trimmed_identifier" width="30%" />
+      <field content="title" width="65%" />
+    </fields>
+  </windowSwitcher>
+
+  <desktops number="4" popupTime="0" />
+
+  <keyboard>
+    <default />
+    <keybind key="W-Return">
+      <action name="Execute" command="foot" />
+    </keybind>
+    <keybind key="W-q">
+      <action name="Close" />
+    </keybind>
+    <keybind key="W-f">
+      <action name="ToggleMaximize" />
+    </keybind>
+    <keybind key="W-Left">
+      <action name="SnapToEdge" direction="left" />
+    </keybind>
+    <keybind key="W-Right">
+      <action name="SnapToEdge" direction="right" />
+    </keybind>
+    <keybind key="W-Up">
+      <action name="ToggleMaximize" />
+    </keybind>
+    <keybind key="W-Down">
+      <action name="Iconify" />
+    </keybind>
+    <keybind key="W-l">
+      <action name="Execute" command="eon-lock-screen" />
+    </keybind>
+    <keybind key="W-Escape">
+      <action name="Execute" command="eon-lock-screen" />
+    </keybind>
+    <keybind key="W-S-e">
+      <action name="Exit" />
+    </keybind>
+    <keybind key="W-S-r">
+      <action name="Reconfigure" />
+    </keybind>
+    <keybind key="A-Tab">
+      <action name="NextWindow" />
+    </keybind>
+    <keybind key="A-S-Tab">
+      <action name="PreviousWindow" />
+    </keybind>
+    <keybind key="C-A-Up">
+      <action name="GoToDesktop" to="left" wrap="no" />
+    </keybind>
+    <keybind key="C-A-Down">
+      <action name="GoToDesktop" to="right" wrap="no" />
+    </keybind>
+    <keybind key="W-S-Up">
+      <action name="SendToDesktop" to="left" wrap="no" follow="yes" />
+    </keybind>
+    <keybind key="W-S-Down">
+      <action name="SendToDesktop" to="right" wrap="no" follow="yes" />
+    </keybind>
+  </keyboard>
+
+  <resistance>
+    <screenEdgeStrength>0</screenEdgeStrength>
+    <windowEdgeStrength>0</windowEdgeStrength>
+    <unSnapThreshold>12</unSnapThreshold>
+  </resistance>
+
+  <resize>
+    <drawContents>yes</drawContents>
+    <cornerRange>10</cornerRange>
+  </resize>
+
+  <snapping>
+    <range inner="12" outer="12" />
+    <cornerRange>50</cornerRange>
+    <overlay enabled="yes">
+      <delay inner="150" outer="150" />
+      <placement>below</placement>
+    </overlay>
+    <topMaximize>yes</topMaximize>
+  </snapping>
+
+  <mouse>
+    <default />
+    <doubleClickTime>400</doubleClickTime>
+    <context name="TitleBar">
+      <mousebind button="Left" action="Press">
+        <action name="Focus" />
+        <action name="Raise" />
+      </mousebind>
+      <mousebind button="Left" action="Drag">
+        <action name="Move" />
+      </mousebind>
+      <mousebind button="Left" action="DoubleClick">
+        <action name="ToggleMaximize" />
+      </mousebind>
+    </context>
+    <context name="All">
+      <mousebind direction="W-Up" action="Scroll">
+        <action name="GoToDesktop" to="left" wrap="no" />
+      </mousebind>
+      <mousebind direction="W-Down" action="Scroll">
+        <action name="GoToDesktop" to="right" wrap="no" />
+      </mousebind>
+    </context>
+    <context name="Root">
+      <mousebind direction="Up" action="Scroll">
+        <action name="None" />
+      </mousebind>
+      <mousebind direction="Down" action="Scroll">
+        <action name="None" />
+      </mousebind>
+    </context>
+  </mouse>
+
+  <libinput>
+    <device category="touchpad">
+      <naturalScroll>yes</naturalScroll>
+      <tap>yes</tap>
+    </device>
+  </libinput>
+</labwc_config>

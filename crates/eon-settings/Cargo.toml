@@ -1,0 +1,10 @@
+[package]
+name = "eon-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Dedicated inline-accordion Settings module for EON-DE Control Center"
+
+[dependencies]
+gtk4.workspace = true
+eon-core.workspace = true

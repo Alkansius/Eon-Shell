@@ -1,0 +1,3 @@
+# Keep podman build context minimal and fast (Containerfile does not COPY workspace files)
+*
+!Containerfile

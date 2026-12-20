@@ -1,0 +1,30 @@
+# Build artifacts
+/build/
+/target/
+/out/
+/.cache/
+/.local/
+/.ash_history
+
+# Runtime app state generated during nested dev sessions
+/config/glib-2.0/
+/config/Mousepad/
+__pycache__/
+*.pyc
+
+# QEMU virtual machine disks, downloaded ISOs, and UEFI NVRAM
+/vm/*.qcow2
+/vm/*.img
+/vm/*.iso
+/vm/OVMF_VARS*.fd
+/vm/share/*
+!/vm/share/.gitkeep
+
+# Cloned upstream repos (fetched automatically by scripts/build-labwc.sh & scripts/install-icons.sh)
+/labwc/
+/icons/Fluent-icon-Eon-OS/
+
+# Editor / OS clutter
+.DS_Store
+*.swp
+*.swo

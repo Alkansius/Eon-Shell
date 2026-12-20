@@ -1,0 +1,16 @@
+#!/bin/sh
+# EON-DE modular session autostart (EON Surface + EON Dock + EON Control + EON Drawer)
+
+launch_mod() {
+    name="$1"
+    if command -v "$name" >/dev/null 2>&1; then
+        "$name" >"/tmp/${name}.log" 2>&1 &
+    elif [ -x "/workspace/build/bin/${name}" ]; then
+        "/workspace/build/bin/${name}" >"/tmp/${name}.log" 2>&1 &
+    fi
+}
+
+launch_mod eon-surface
+launch_mod eon-dock
+launch_mod eon-control
+launch_mod eon-drawer

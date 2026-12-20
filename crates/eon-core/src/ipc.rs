@@ -1,0 +1,63 @@
+//! Lightweight Unix domain socket IPC between independent EON-DE daemons
+//! (`eon-dock`, `eon-control`, `eon-drawer`, `eon-surface`).
+
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use gtk4::glib;
+
+pub const SOCK_DOCK: &str = "eon-dock.sock";
+pub const SOCK_CONTROL: &str = "eon-control.sock";
+pub const SOCK_DRAWER: &str = "eon-drawer.sock";
+
+pub fn socket_path(name: &str) -> PathBuf {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(dir).join(name)
+}
+
+/// Fire-and-forget message to another EON-DE module's Unix socket.
+pub fn send(socket_name: &str, msg: &str) {
+    let path = socket_path(socket_name);
+    if let Ok(mut stream) = UnixStream::connect(&path) {
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(120)));
+        let _ = stream.write_all(msg.as_bytes());
+    }
+}
+
+/// Start a background listener for `socket_name` and invoke `on_msg` on the GTK main loop.
+pub fn listen<F: Fn(String) + 'static>(socket_name: &str, on_msg: F) {
+    let path = socket_path(socket_name);
+    let _ = fs::remove_file(&path);
+    let Ok(listener) = UnixListener::bind(&path) else {
+        eprintln!("[eon-ipc] failed to bind {}", path.display());
+        return;
+    };
+
+    let (tx, rx) = mpsc::channel::<String>();
+    let thread_name = format!("ipc-{socket_name}");
+    let _ = thread::Builder::new().name(thread_name).spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let mut stream = conn;
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
+            let mut buf = String::new();
+            if stream.read_to_string(&mut buf).is_ok() {
+                let trimmed = buf.trim();
+                if !trimmed.is_empty() && tx.send(trimmed.to_string()).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    glib::timeout_add_local(Duration::from_millis(25), move || {
+        while let Ok(msg) = rx.try_recv() {
+            on_msg(msg);
+        }
+        glib::ControlFlow::Continue
+    });
+}

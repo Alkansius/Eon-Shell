@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=EON-DE
+Comment=Eon OS Wayland Desktop Environment (labwc + Rust/GTK4)
+Exec=/usr/libexec/eon-start-de
+TryExec=/usr/libexec/eon-start-de
+Type=Application
+DesktopNames=EON-DE;wlroots

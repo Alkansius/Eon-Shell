@@ -1,0 +1,40 @@
+#!/bin/sh
+# EON-DE Wayland session wrapper for Alpine Linux + OpenRC + elogind + PipeWire.
+
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP="EON-DE:wlroots"
+export LIBSEAT_BACKEND="${LIBSEAT_BACKEND:-logind}"
+export RUST_MIN_STACK="${RUST_MIN_STACK:-8388608}"
+export MUSL_LOCPATH="${MUSL_LOCPATH:-/usr/share/i18n/locales/musl}"
+export GTK_THEME="Adwaita:dark"
+export XCURSOR_THEME="${XCURSOR_THEME:-breeze_cursors}"
+export XCURSOR_SIZE="${XCURSOR_SIZE:-20}"
+export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-us,ua}"
+export XKB_DEFAULT_OPTIONS="${XKB_DEFAULT_OPTIONS:-grp:alt_shift_toggle}"
+
+start_session() {
+    if command -v pipewire >/dev/null 2>&1; then
+        (pipewire >/dev/null 2>&1 &)
+        (sleep 0.3 && wireplumber >/dev/null 2>&1 &)
+        (sleep 0.4 && pipewire-pulse >/dev/null 2>&1 &)
+    fi
+
+    # Start resident Wayland session locker daemon (listens to elogind Lock/PrepareForSleep + SIGUSR1)
+    if [ -x /usr/libexec/eon-greeter ] && [ -r /usr/lib/libgtk4-layer-shell.so.0 ]; then
+        (
+            LD_PRELOAD="/usr/lib/libgtk4-layer-shell.so.0${LD_PRELOAD:+:$LD_PRELOAD}" \
+                /usr/libexec/eon-greeter --locker >/dev/null 2>&1 &
+        )
+    fi
+
+    exec /usr/bin/labwc
+}
+
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
+    exec dbus-run-session -- sh -c "$(printf '%s\n' \
+        'if command -v pipewire >/dev/null 2>&1; then pipewire >/dev/null 2>&1 & sleep 0.3; wireplumber >/dev/null 2>&1 & pipewire-pulse >/dev/null 2>&1 & fi' \
+        'if [ -x /usr/libexec/eon-greeter ] && [ -r /usr/lib/libgtk4-layer-shell.so.0 ]; then LD_PRELOAD="/usr/lib/libgtk4-layer-shell.so.0${LD_PRELOAD:+:$LD_PRELOAD}" /usr/libexec/eon-greeter --locker >/dev/null 2>&1 & fi' \
+        'exec /usr/bin/labwc')"
+fi
+
+start_session

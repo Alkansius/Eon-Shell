@@ -1,0 +1,15 @@
+/* EON-DE Obsidian + Cyan overrides for GTK3 windows */
+@define-color theme_selected_bg_color #3d848d;
+@define-color theme_selected_fg_color #ffffff;
+
+window.csd,
+window.csd decoration,
+window.csd.tiled,
+window.csd.tiled decoration {
+    border-radius: 8px;
+}
+
+window.csd.maximized,
+window.csd.fullscreen {
+    border-radius: 0;
+}

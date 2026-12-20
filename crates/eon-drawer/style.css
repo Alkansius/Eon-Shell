@@ -1,0 +1,85 @@
+window.eon-drawer-backdrop-window {
+    background-color: transparent;
+}
+
+.eon-drawer-backdrop {
+    background-color: rgba(0, 0, 0, 0.01);
+}
+
+.eon-drawer-panel {
+    background-color: rgba(16, 20, 25, 0.90);
+    border-right: 1px solid rgba(55, 199, 201, 0.16);
+    padding: 12px 12px 14px 12px;
+    font-family: "Inter", "DejaVu Sans", sans-serif;
+    color: #f1f5f9;
+}
+
+.eon-drawer-title {
+    font-size: 13px;
+    font-weight: 500;
+    color: rgba(241, 245, 249, 0.94);
+    margin-bottom: 18px;
+}
+
+.eon-drawer-scroll {
+    background-color: transparent;
+}
+
+.eon-drawer-empty {
+    font-size: 12px;
+    color: rgba(148, 163, 184, 0.85);
+}
+
+button.eon-drawer-tile-btn {
+    padding: 2px;
+    border-radius: 12px;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+button.eon-drawer-tile-btn:hover {
+    background-color: rgba(255, 255, 255, 0.04);
+}
+
+.eon-drawer-icon-circle {
+    min-width: 46px;
+    min-height: 46px;
+    border-radius: 999px;
+    background-color: rgba(20, 48, 56, 0.62);
+    border: 1px solid rgba(55, 199, 201, 0.24);
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+button.eon-drawer-tile-btn:hover .eon-drawer-icon-circle {
+    background-color: rgba(30, 76, 88, 0.84);
+    border-color: rgba(55, 199, 201, 0.65);
+}
+
+.eon-drawer-app-label {
+    font-size: 10px;
+    font-weight: 400;
+    color: rgba(226, 232, 240, 0.88);
+}
+
+entry.eon-drawer-search {
+    min-height: 36px;
+    margin-top: 12px;
+    padding: 0 16px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(55, 199, 201, 0.55);
+    color: #f8fafc;
+    font-size: 13px;
+    caret-color: #37c7c9;
+    box-shadow: none;
+}
+
+entry.eon-drawer-search:focus-within {
+    background-color: rgba(255, 255, 255, 0.09);
+    border-color: #5eead4;
+}
+
+entry.eon-drawer-search placeholder {
+    color: rgba(203, 213, 225, 0.72);
+}

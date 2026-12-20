@@ -1,0 +1,27 @@
+/* EON-DE Obsidian + Cyan accent overrides for GTK4 / Libadwaita CSD windows */
+@define-color accent_color #37c7c9;
+@define-color accent_bg_color #37c7c9;
+@define-color accent_fg_color #071014;
+
+@define-color window_bg_color #161a1f;
+@define-color window_fg_color #f1f5f9;
+@define-color view_bg_color #12161b;
+@define-color view_fg_color #f1f5f9;
+@define-color headerbar_bg_color #181c21;
+@define-color headerbar_fg_color #f1f5f9;
+@define-color headerbar_border_color rgba(55, 199, 201, 0.16);
+@define-color card_bg_color rgba(255, 255, 255, 0.06);
+@define-color popover_bg_color #1a1f25;
+
+/* Match EON-DE 8px uniform Windows-11 style corners on floating & split-screen CSD apps */
+window.csd,
+window.csd > decoration,
+window.csd.tiled,
+window.csd.tiled > decoration {
+    border-radius: 8px;
+}
+
+window.csd.maximized,
+window.csd.fullscreen {
+    border-radius: 0;
+}
