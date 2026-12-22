@@ -32,7 +32,9 @@ mkdir -p "${BIN_DIR}"
 
 if [ ! -f "${LABWC_BUILD}/build.ninja" ] || [ "${1:-}" = "--reconfigure" ]; then
     meson setup "${LABWC_BUILD}" "${LABWC_SRC}" \
-        --buildtype=debugoptimized \
+        --buildtype=release \
+        -Db_lto=true \
+        -Dstrip=true \
         --prefix=/usr \
         -Dman-pages=disabled \
         -Dxwayland=enabled \
@@ -41,5 +43,6 @@ fi
 
 meson compile -C "${LABWC_BUILD}"
 cp -f "${LABWC_BUILD}/labwc" "${BIN_DIR}/labwc"
+strip --strip-unneeded "${BIN_DIR}/labwc" 2>/dev/null || true
 ln -sfn labwc "${BIN_DIR}/eon-frame"
 echo "[eon-de] Built: ${BIN_DIR}/eon-frame (-> labwc)"

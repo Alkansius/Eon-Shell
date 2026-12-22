@@ -102,12 +102,25 @@ impl TelemetrySnapshot {
     }
 
     pub fn collect() -> Self {
+        Self::collect_inner(true)
+    }
+
+    /// Lightweight zero-fork telemetry snapshot for `eon-dock` (skips `wpctl` subprocess).
+    pub fn collect_dock() -> Self {
+        Self::collect_inner(false)
+    }
+
+    fn collect_inner(with_audio: bool) -> Self {
         let (battery_pct, battery_charging) = read_battery_sysfs();
         let wifi_enabled = read_rfkill_enabled("wlan").unwrap_or_else(has_wireless_iface);
         let net_kind = read_network_status();
         let (bt_enabled, bt_connected) = read_bluetooth_status();
         let (backlight_name, backlight_max, brightness_pct) = read_backlight_sysfs();
-        let (volume_pct, muted) = read_wpctl_volume().unwrap_or((0.70, false));
+        let (volume_pct, muted) = if with_audio {
+            read_wpctl_volume().unwrap_or((0.70, false))
+        } else {
+            (0.70, false)
+        };
 
         Self {
             time_str: format_local("%H:%M", "--:--"),
@@ -178,14 +191,100 @@ pub fn apply_volume(pct: f64) {
     let clamped = pct.clamp(0.0, 1.0);
     let arg = format!("{clamped:.2}");
     spawn_detached("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &arg]);
+    let pct_u8 = (clamped * 100.0).round() as u8;
+    crate::ipc::send(
+        crate::ipc::SOCK_DOCK,
+        &format!("osd:volume:{pct_u8}:0:0"),
+    );
 }
 
 pub fn toggle_mute() {
-    spawn_detached("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
+    std::thread::spawn(|| {
+        let (pct, muted) = toggle_mute_and_read();
+        crate::ipc::send(
+            crate::ipc::SOCK_DOCK,
+            &format!("osd:volume:{pct}:{}:0", usize::from(muted)),
+        );
+    });
+}
+
+pub fn step_volume(delta_pct: i32) -> (u8, bool) {
+    let step = if delta_pct >= 0 {
+        format!("{}%+", delta_pct.unsigned_abs())
+    } else {
+        format!("{}%-", delta_pct.unsigned_abs())
+    };
+    let _ = Command::new("wpctl")
+        .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = Command::new("wpctl")
+        .args(["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", &step])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let (vol, muted) = read_wpctl_volume().unwrap_or((0.50, false));
+    ((vol * 100.0).round().clamp(0.0, 100.0) as u8, muted)
+}
+
+pub fn toggle_mute_and_read() -> (u8, bool) {
+    let _ = Command::new("wpctl")
+        .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let (vol, muted) = read_wpctl_volume().unwrap_or((0.50, false));
+    ((vol * 100.0).round().clamp(0.0, 100.0) as u8, muted)
+}
+
+pub fn step_brightness(delta_pct: i32) -> u8 {
+    let (name, max_b, cur_pct) = read_backlight_sysfs();
+    let next = (cur_pct + delta_pct as f64 / 100.0).clamp(0.05, 1.0);
+    let pct_u8 = (next * 100.0).round().clamp(5.0, 100.0) as u8;
+    if let (Some(dev), true) = (name.as_deref(), max_b > 0) {
+        let raw = ((next * max_b as f64).round() as u64).max(1);
+        let sys_path = Path::new("/sys/class/backlight").join(dev).join("brightness");
+        if fs::write(&sys_path, raw.to_string()).is_err() {
+            let raw_s = raw.to_string();
+            let _ = Command::new("brightnessctl")
+                .args(["-d", dev, "set", &raw_s])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    } else {
+        let arg = if delta_pct >= 0 {
+            format!("+{}%", delta_pct.unsigned_abs())
+        } else {
+            format!("{}%-", delta_pct.unsigned_abs())
+        };
+        let _ = Command::new("brightnessctl")
+            .args(["set", &arg])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let (_, _, updated) = read_backlight_sysfs();
+    if max_b > 0 {
+        (updated * 100.0).round().clamp(5.0, 100.0) as u8
+    } else {
+        pct_u8
+    }
 }
 
 pub fn apply_brightness(pct: f64, device: Option<&str>, max_val: u64) {
     let clamped = pct.clamp(0.05, 1.0);
+    let pct_u8 = (clamped * 100.0).round() as u8;
+    crate::ipc::send(
+        crate::ipc::SOCK_DOCK,
+        &format!("osd:brightness:{pct_u8}:0:0"),
+    );
     if let (Some(name), true) = (device, max_val > 0) {
         let raw = ((clamped * max_val as f64).round() as u64).max(1);
         let sys_path = Path::new("/sys/class/backlight").join(name).join("brightness");
@@ -196,7 +295,7 @@ pub fn apply_brightness(pct: f64, device: Option<&str>, max_val: u64) {
         spawn_detached("brightnessctl", &["-d", name, "set", &raw_s]);
         return;
     }
-    let pct_str = format!("{}%", (clamped * 100.0).round() as u32);
+    let pct_str = format!("{pct_u8}%");
     spawn_detached("brightnessctl", &["set", &pct_str]);
 }
 
@@ -254,6 +353,14 @@ fn format_local(fmt: &str, fallback: &str) -> String {
 }
 
 fn read_layout_label() -> String {
+    if let Ok(rt) = std::env::var("XDG_RUNTIME_DIR")
+        && let Ok(text) = fs::read_to_string(Path::new(&rt).join("eon-layout.state"))
+    {
+        let clean = text.trim();
+        if !clean.is_empty() {
+            return clean.to_string();
+        }
+    }
     let raw = std::env::var("XKB_DEFAULT_LAYOUT").unwrap_or_else(|_| "us".to_string());
     let first = raw.split(',').next().unwrap_or("us").trim();
     match first.to_ascii_lowercase().as_str() {

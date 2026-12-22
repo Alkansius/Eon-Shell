@@ -7,8 +7,10 @@ window.eon-drawer-backdrop-window {
 }
 
 .eon-drawer-panel {
-    background-color: rgba(16, 20, 25, 0.90);
-    border-right: 1px solid rgba(55, 199, 201, 0.16);
+    background-color: rgba(13, 17, 23, 0.88);
+    background-image: none;
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: none;
     padding: 12px 12px 14px 12px;
     font-family: "Inter", "DejaVu Sans", sans-serif;
     color: #f1f5f9;
@@ -17,7 +19,7 @@ window.eon-drawer-backdrop-window {
 .eon-drawer-title {
     font-size: 13px;
     font-weight: 500;
-    color: rgba(241, 245, 249, 0.94);
+    color: #f1f5f9;
     margin-bottom: 18px;
 }
 
@@ -27,39 +29,71 @@ window.eon-drawer-backdrop-window {
 
 .eon-drawer-empty {
     font-size: 12px;
-    color: rgba(148, 163, 184, 0.85);
+    color: #94a3b8;
 }
 
-button.eon-drawer-tile-btn {
-    padding: 2px;
-    border-radius: 12px;
+flowboxchild,
+flowboxchild:hover,
+flowboxchild:active,
+flowboxchild:selected,
+flowboxchild:focus,
+flowboxchild:focus-visible {
+    padding: 0;
     background-color: transparent;
+    background-image: none;
     border: none;
     box-shadow: none;
+    outline: none;
 }
 
-button.eon-drawer-tile-btn:hover {
-    background-color: rgba(255, 255, 255, 0.04);
+button.eon-drawer-tile-btn,
+button.eon-drawer-tile-btn:hover,
+button.eon-drawer-tile-btn:active,
+button.eon-drawer-tile-btn:focus,
+button.eon-drawer-tile-btn:focus-visible {
+    padding: 4px 2px;
+    border-radius: 0;
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
 }
 
 .eon-drawer-icon-circle {
-    min-width: 46px;
-    min-height: 46px;
+    min-width: 58px;
+    min-height: 58px;
     border-radius: 999px;
-    background-color: rgba(20, 48, 56, 0.62);
-    border: 1px solid rgba(55, 199, 201, 0.24);
-    transition: background-color 140ms ease, border-color 140ms ease;
+    background-color: rgba(255, 255, 255, 0.07);
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    transition: background-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
 }
 
-button.eon-drawer-tile-btn:hover .eon-drawer-icon-circle {
-    background-color: rgba(30, 76, 88, 0.84);
-    border-color: rgba(55, 199, 201, 0.65);
+button.eon-drawer-tile-btn:hover .eon-drawer-icon-circle,
+button.eon-drawer-tile-btn:focus-visible .eon-drawer-icon-circle {
+    background-color: rgba(255, 255, 255, 0.14);
+    background-image: none;
+    box-shadow: 0 0 16px @eon_accent_muted;
+    transform: scale(1.06);
+}
+
+button.eon-drawer-tile-btn:active .eon-drawer-icon-circle {
+    background-color: @eon_accent_muted;
+    transform: scale(0.97);
 }
 
 .eon-drawer-app-label {
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 400;
-    color: rgba(226, 232, 240, 0.88);
+    color: #cbd5e1;
+    transition: color 140ms ease;
+}
+
+button.eon-drawer-tile-btn:hover .eon-drawer-app-label,
+button.eon-drawer-tile-btn:focus-visible .eon-drawer-app-label {
+    color: #ffffff;
 }
 
 entry.eon-drawer-search {
@@ -67,19 +101,20 @@ entry.eon-drawer-search {
     margin-top: 12px;
     padding: 0 16px;
     border-radius: 999px;
-    background-color: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(55, 199, 201, 0.55);
+    background-color: rgba(20, 27, 35, 0.86);
+    background-image: none;
+    border: 1px solid @eon_accent_hover;
     color: #f8fafc;
     font-size: 13px;
-    caret-color: #37c7c9;
+    caret-color: @eon_accent;
     box-shadow: none;
 }
 
 entry.eon-drawer-search:focus-within {
-    background-color: rgba(255, 255, 255, 0.09);
-    border-color: #5eead4;
+    background-color: #17202a;
+    border-color: @eon_accent_bright;
 }
 
 entry.eon-drawer-search placeholder {
-    color: rgba(203, 213, 225, 0.72);
+    color: #94a3b8;
 }

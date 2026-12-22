@@ -14,7 +14,7 @@
       <layout>iconify:close</layout>
       <showTitle>no</showTitle>
     </titlebar>
-    <cornerRadius>8</cornerRadius>
+    <cornerRadius>0</cornerRadius>
     <keepBorder>yes</keepBorder>
     <maximizedDecoration>titlebar</maximizedDecoration>
     <dropShadows>yes</dropShadows>
@@ -24,21 +24,28 @@
     <font place="InactiveWindow" name="Inter" size="10" />
   </theme>
 
-  <windowSwitcher preview="yes" outlines="yes">
-    <osd show="yes" />
-    <fields>
-      <field content="icon" width="5%" />
-      <field content="trimmed_identifier" width="30%" />
-      <field content="title" width="65%" />
-    </fields>
+  <windowSwitcher preview="yes" outlines="no">
+    <osd show="yes" style="thumbnail" />
   </windowSwitcher>
 
-  <desktops number="4" popupTime="0" />
+  <desktops number="1" popupTime="0" />
 
   <keyboard>
     <default />
+    <keybind key="Super_L" onRelease="yes">
+      <action name="Execute" command="eon-drawer --toggle" />
+    </keybind>
+    <keybind key="Super_R" onRelease="yes">
+      <action name="Execute" command="eon-drawer --toggle" />
+    </keybind>
     <keybind key="W-Return">
-      <action name="Execute" command="foot" />
+      <action name="Execute" command="ptyxis" />
+    </keybind>
+    <keybind key="W-e">
+      <action name="Execute" command="nautilus" />
+    </keybind>
+    <keybind key="W-b">
+      <action name="Execute" command="firefox" />
     </keybind>
     <keybind key="W-q">
       <action name="Close" />
@@ -76,17 +83,29 @@
     <keybind key="A-S-Tab">
       <action name="PreviousWindow" />
     </keybind>
-    <keybind key="C-A-Up">
-      <action name="GoToDesktop" to="left" wrap="no" />
+    <keybind key="XF86AudioRaiseVolume">
+      <action name="Execute" command="eon-dock --volume-up" />
     </keybind>
-    <keybind key="C-A-Down">
-      <action name="GoToDesktop" to="right" wrap="no" />
+    <keybind key="XF86AudioLowerVolume">
+      <action name="Execute" command="eon-dock --volume-down" />
     </keybind>
-    <keybind key="W-S-Up">
-      <action name="SendToDesktop" to="left" wrap="no" follow="yes" />
+    <keybind key="XF86AudioMute">
+      <action name="Execute" command="eon-dock --volume-mute" />
     </keybind>
-    <keybind key="W-S-Down">
-      <action name="SendToDesktop" to="right" wrap="no" follow="yes" />
+    <keybind key="XF86MonBrightnessUp">
+      <action name="Execute" command="eon-dock --brightness-up" />
+    </keybind>
+    <keybind key="XF86MonBrightnessDown">
+      <action name="Execute" command="eon-dock --brightness-down" />
+    </keybind>
+    <keybind key="Print">
+      <action name="Execute" command="eon-screenshot area" />
+    </keybind>
+    <keybind key="S-Print">
+      <action name="Execute" command="eon-screenshot full" />
+    </keybind>
+    <keybind key="C-Print">
+      <action name="Execute" command="eon-screenshot annotate" />
     </keybind>
   </keyboard>
 
@@ -126,14 +145,6 @@
         <action name="ToggleMaximize" />
       </mousebind>
     </context>
-    <context name="All">
-      <mousebind direction="W-Up" action="Scroll">
-        <action name="GoToDesktop" to="left" wrap="no" />
-      </mousebind>
-      <mousebind direction="W-Down" action="Scroll">
-        <action name="GoToDesktop" to="right" wrap="no" />
-      </mousebind>
-    </context>
     <context name="Root">
       <mousebind direction="Up" action="Scroll">
         <action name="None" />
@@ -143,6 +154,10 @@
       </mousebind>
     </context>
   </mouse>
+
+  <windowRules>
+    <windowRule identifier="*" serverDecoration="yes" />
+  </windowRules>
 
   <libinput>
     <device category="touchpad">

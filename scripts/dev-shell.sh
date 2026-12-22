@@ -27,6 +27,18 @@ ARGS=(
     -e "TERM=${TERM:-xterm-256color}"
 )
 
+# Mount standalone sibling EON-music project if present
+EON_MUSIC_DIR="${EON_MUSIC_DIR:-$(cd "${ROOT_DIR}/../EON-music" 2>/dev/null && pwd || true)}"
+if [ -n "${EON_MUSIC_DIR}" ] && [ -d "${EON_MUSIC_DIR}" ]; then
+    ARGS+=(-v "${EON_MUSIC_DIR}:/eon-music")
+fi
+
+# Mount standalone sibling EON-connect project if present
+EON_CONNECT_DIR="${EON_CONNECT_DIR:-$(cd "${ROOT_DIR}/../EON-connect" 2>/dev/null && pwd || true)}"
+if [ -n "${EON_CONNECT_DIR}" ] && [ -d "${EON_CONNECT_DIR}" ]; then
+    ARGS+=(-v "${EON_CONNECT_DIR}:/eon-connect")
+fi
+
 if [ -t 0 ] && [ -t 1 ]; then
     ARGS+=(-it)
 fi

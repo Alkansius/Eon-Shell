@@ -1,15 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="56" height="16" viewBox="0 0 56 16">
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
   <defs>
-    <radialGradient id="glow" cx="100%" cy="0%" r="100%" fx="100%" fy="0%">
-      <stop offset="0%" stop-color="#ff2e63" stop-opacity="0.95"/>
-      <stop offset="30%" stop-color="#e11d48" stop-opacity="0.65"/>
-      <stop offset="65%" stop-color="#be123c" stop-opacity="0.22"/>
-      <stop offset="100%" stop-color="#be123c" stop-opacity="0"/>
+    <radialGradient id="qc-close" cx="100%" cy="0%" r="100%">
+      <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.94"/>
+      <stop offset="70%" stop-color="#e11d48" stop-opacity="0.86"/>
+      <stop offset="100%" stop-color="#be123c" stop-opacity="0.78"/>
     </radialGradient>
-    <clipPath id="tr-clip">
-      <path d="M0,0 H48 A8,8 0 0 1 56,8 V16 H0 Z"/>
-    </clipPath>
   </defs>
-  <rect width="56" height="16" fill="url(#glow)" clip-path="url(#tr-clip)"/>
-  <path d="M44.5 5l5 5M49.5 5l-5 5" stroke="#ffffff" stroke-opacity="0.88" stroke-width="1.35" stroke-linecap="round"/>
+  <path d="M 0 0 L 36 0 L 36 36 A 36 36 0 0 1 0 0 Z" fill="url(#qc-close)"/>
+  <path d="M 20.5 9.5 L 27.5 16.5 M 27.5 9.5 L 20.5 16.5" stroke="#ffffff" stroke-opacity="0.96" stroke-width="1.8" stroke-linecap="round"/>
 </svg>

@@ -1,5 +1,6 @@
-//! Wayland `zwlr_foreign_toplevel_management_v1` client running on a dedicated
-//! background thread with zero-CPU blocking `poll()` and instant wakeup pipe.
+//! Wayland background client tracking `zwlr_foreign_toplevel_management_v1`
+//! (running windows + activate/minimize/close).
+//! Runs on a dedicated thread with zero-CPU blocking `poll()` and instant wakeup pipe.
 
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
@@ -23,10 +24,16 @@ pub struct ToplevelInfo {
     pub minimized: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WaylandSnapshot {
+    pub windows: Vec<ToplevelInfo>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum ToplevelCmd {
     Activate(u64),
     Minimize(u64),
+    Close(u64),
 }
 
 #[derive(Clone)]
@@ -36,7 +43,7 @@ pub struct ToplevelClient {
 }
 
 impl ToplevelClient {
-    pub fn spawn() -> Option<(Self, Receiver<Vec<ToplevelInfo>>)> {
+    pub fn spawn() -> Option<(Self, Receiver<WaylandSnapshot>)> {
         let conn = Connection::connect_to_env().ok()?;
         let (snap_tx, snap_rx) = mpsc::channel();
         let (cmd_tx, cmd_rx) = mpsc::channel();
@@ -45,7 +52,7 @@ impl ToplevelClient {
         let _ = wake_rx.set_nonblocking(true);
 
         thread::Builder::new()
-            .name("eon-toplevel".into())
+            .name("eon-wayland-tracker".into())
             .spawn(move || run_wayland_loop(conn, snap_tx, cmd_rx, wake_rx))
             .ok()?;
 
@@ -81,16 +88,16 @@ struct TrackedWindow {
 }
 
 struct State {
-    manager: Option<ZwlrForeignToplevelManagerV1>,
+    toplevel_mgr: Option<ZwlrForeignToplevelManagerV1>,
     seat: Option<wl_seat::WlSeat>,
-    next_id: u64,
+    next_win_id: u64,
     windows: Vec<TrackedWindow>,
-    snap_tx: Sender<Vec<ToplevelInfo>>,
+    snap_tx: Sender<WaylandSnapshot>,
 }
 
 impl State {
     fn emit_snapshot(&self) {
-        let list = self
+        let windows = self
             .windows
             .iter()
             .map(|w| ToplevelInfo {
@@ -101,16 +108,15 @@ impl State {
                 minimized: w.minimized,
             })
             .collect();
-        let _ = self.snap_tx.send(list);
+        let _ = self.snap_tx.send(WaylandSnapshot { windows });
     }
 
     fn apply_cmd(&self, cmd: ToplevelCmd) {
-        let Some(seat) = self.seat.as_ref() else {
-            return;
-        };
         match cmd {
             ToplevelCmd::Activate(id) => {
-                if let Some(w) = self.windows.iter().find(|w| w.id == id) {
+                if let Some(seat) = self.seat.as_ref()
+                    && let Some(w) = self.windows.iter().find(|w| w.id == id)
+                {
                     if w.minimized {
                         w.handle.unset_minimized();
                     }
@@ -120,6 +126,11 @@ impl State {
             ToplevelCmd::Minimize(id) => {
                 if let Some(w) = self.windows.iter().find(|w| w.id == id) {
                     w.handle.set_minimized();
+                }
+            }
+            ToplevelCmd::Close(id) => {
+                if let Some(w) = self.windows.iter().find(|w| w.id == id) {
+                    w.handle.close();
                 }
             }
         }
@@ -141,14 +152,14 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
             version,
         } = event
         {
-            if interface == "zwlr_foreign_toplevel_manager_v1" && state.manager.is_none() {
+            if interface == "zwlr_foreign_toplevel_manager_v1" && state.toplevel_mgr.is_none() {
                 let mgr = registry.bind::<ZwlrForeignToplevelManagerV1, _, _>(
                     name,
                     version.min(3),
                     qh,
                     (),
                 );
-                state.manager = Some(mgr);
+                state.toplevel_mgr = Some(mgr);
             } else if interface == "wl_seat" && state.seat.is_none() {
                 let seat = registry.bind::<wl_seat::WlSeat, _, _>(name, version.min(1), qh, ());
                 state.seat = Some(seat);
@@ -183,8 +194,8 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         if let zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } = event {
-            let id = state.next_id;
-            state.next_id += 1;
+            let id = state.next_win_id;
+            state.next_win_id += 1;
             state.windows.push(TrackedWindow {
                 id,
                 handle: toplevel,
@@ -267,7 +278,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for State {
 
 fn run_wayland_loop(
     conn: Connection,
-    snap_tx: Sender<Vec<ToplevelInfo>>,
+    snap_tx: Sender<WaylandSnapshot>,
     cmd_rx: Receiver<ToplevelCmd>,
     mut wake_rx: UnixStream,
 ) {
@@ -277,9 +288,9 @@ fn run_wayland_loop(
     display.get_registry(&qh, ());
 
     let mut state = State {
-        manager: None,
+        toplevel_mgr: None,
         seat: None,
-        next_id: 1,
+        next_win_id: 1,
         windows: Vec::new(),
         snap_tx,
     };
@@ -287,7 +298,7 @@ fn run_wayland_loop(
     if queue.roundtrip(&mut state).is_err() {
         return;
     }
-    if state.manager.is_some() {
+    if state.toplevel_mgr.is_some() {
         let _ = queue.roundtrip(&mut state);
     }
 

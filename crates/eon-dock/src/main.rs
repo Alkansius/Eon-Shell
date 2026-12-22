@@ -1,148 +1,78 @@
 mod dock_ring;
 mod ring;
-mod toplevel;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::Duration;
 
 use eon_core::ipc;
+use eon_core::menu::{ContextMenuItem, show_context_menu};
+use eon_core::pins;
 use eon_core::telemetry::{self, TelemetrySnapshot};
+use eon_core::toplevel::{ToplevelClient, ToplevelCmd, ToplevelInfo};
 use gtk4::gdk::Display;
 use gtk4::gio::prelude::AppInfoExt;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Button, GestureClick, IconTheme, Image, Orientation, Overlay, Revealer,
-    RevealerTransitionType, gio,
+    Align, Button, EventControllerMotion, EventSequenceState, Fixed, GestureClick, GestureDrag,
+    IconTheme, Image, Orientation, Overlay, PositionType, Revealer, RevealerTransitionType, Window,
 };
-use gtk4_layer_shell::{Edge, Layer, LayerShell};
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
 use libadwaita::prelude::AdwApplicationWindowExt;
 
-use dock_ring::{DockRingKind, DockRingOverlay, RING_SLOT_SIZE, TileSide};
-use ring::TelemetryRingWidget;
-use toplevel::{ToplevelClient, ToplevelCmd, ToplevelInfo};
+use dock_ring::{DockRingKind, DockRingOverlay, RING_SLOT_SIZE, TileMask};
+use ring::{OsdKind, TelemetryRingWidget};
 
 const APP_ID: &str = "org.eonos.Dock";
 const DOCK_WIDTH: i32 = 62;
 const RING_SIZE: i32 = 46;
+const SLOT_GAP: f64 = 10.0;
+const SLOT_STEP: f64 = RING_SLOT_SIZE as f64 + SLOT_GAP;
+const SLOT_X: f64 = (DOCK_WIDTH - RING_SLOT_SIZE) as f64 * 0.5;
+const HOLD_TO_DRAG_MS: u64 = 180;
 const DOCK_CSS: &str = include_str!("../style.css");
 
-struct DockApp {
-    icon: &'static str,
-    tooltip: &'static str,
-    commands: &'static [&'static str],
-    app_id_matches: &'static [&'static str],
-}
-
-const PINNED_APPS: &[DockApp] = &[
-    DockApp {
-        icon: "internet-web-browser",
-        tooltip: "Browser",
-        commands: &["firefox", "chromium", "google-chrome", "epiphany"],
-        app_id_matches: &[
-            "firefox",
-            "chromium",
-            "google-chrome",
-            "chrome",
-            "epiphany",
-            "brave",
-        ],
-    },
-    DockApp {
-        icon: "system-file-manager",
-        tooltip: "Files",
-        commands: &["nautilus", "thunar", "pcmanfm-qt", "dolphin"],
-        app_id_matches: &[
-            "nautilus",
-            "org.gnome.nautilus",
-            "thunar",
-            "pcmanfm",
-            "dolphin",
-        ],
-    },
-    DockApp {
-        icon: "internet-chat",
-        tooltip: "Messages",
-        commands: &["telegram-desktop", "signal-desktop", "element-desktop"],
-        app_id_matches: &[
-            "telegram",
-            "org.telegram.desktop",
-            "signal",
-            "element",
-            "discord",
-        ],
-    },
-    DockApp {
-        icon: "utilities-terminal",
-        tooltip: "Terminal",
-        commands: &["foot", "alacritty", "kitty", "xterm"],
-        app_id_matches: &[
-            "foot",
-            "footclient",
-            "alacritty",
-            "kitty",
-            "xterm",
-            "cosmic-term",
-        ],
-    },
-];
-
-fn matches_pinned(entry: &DockApp, app_id: &str) -> bool {
-    let lower = app_id.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return false;
+fn resolve_icon_for_desktop_id(desktop_id: &str) -> (Image, String) {
+    if let Some(info) = pins::find_app_info(desktop_id) {
+        let name = info.name().to_string();
+        let img = match info.icon() {
+            Some(gicon) => Image::from_gicon(&gicon),
+            None => Image::from_icon_name("application-x-executable"),
+        };
+        img.set_pixel_size(26);
+        return (img, name);
     }
-    entry
-        .app_id_matches
-        .iter()
-        .any(|m| lower == *m || lower.contains(m))
-}
-
-fn spawn_first_available(commands: &[&str]) {
-    for &cmd in commands {
-        if Command::new(cmd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .is_ok()
-        {
-            return;
-        }
-    }
-    eprintln!("[eon-dock] none of the commands found: {commands:?}");
+    let stem = pins::stem(desktop_id);
+    let fallback_icon = if stem.contains("epiphany") || stem.contains("firefox") {
+        "internet-web-browser"
+    } else if stem.contains("nautilus") || stem.contains("thunar") {
+        "system-file-manager"
+    } else if stem.contains("ptyxis") || stem.contains("foot") || stem.contains("term") {
+        "utilities-terminal"
+    } else {
+        "application-x-executable"
+    };
+    let img = Image::from_icon_name(fallback_icon);
+    img.set_pixel_size(26);
+    let label = stem.rsplit('.').next().unwrap_or(&stem).to_string();
+    (img, label)
 }
 
 fn resolve_icon_for_app(app_id: &str) -> Image {
     let lower = app_id.trim().to_ascii_lowercase();
     if !lower.is_empty() {
-        for info in gio::AppInfo::all() {
-            let id_match = info
-                .id()
-                .map(|s| s.to_string().to_ascii_lowercase())
-                .is_some_and(|id| {
-                    let stem = id.strip_suffix(".desktop").unwrap_or(&id);
-                    stem == lower || stem.ends_with(&format!(".{lower}"))
-                });
-            let exec_match = info
-                .executable()
-                .as_deref()
-                .and_then(|p| p.file_name())
-                .map(|s| s.to_string_lossy().to_ascii_lowercase())
-                .is_some_and(|ex| ex == lower);
-            if (id_match || exec_match)
-                && let Some(gicon) = info.icon()
-            {
-                let img = Image::from_gicon(&gicon);
-                img.set_pixel_size(26);
-                return img;
-            }
+        if let Some(desktop_id) = pins::resolve_desktop_id_for_app_id(&lower)
+            && let Some(info) = pins::find_app_info(&desktop_id)
+            && let Some(gicon) = info.icon()
+        {
+            let img = Image::from_gicon(&gicon);
+            img.set_pixel_size(26);
+            return img;
         }
         if let Some(display) = Display::default() {
             let theme = IconTheme::for_display(&display);
@@ -175,8 +105,8 @@ fn make_dock_button_with_image(icon: Image, tooltip: &str, css_class: &str) -> B
     btn
 }
 
-fn read_tiled_sides() -> HashMap<String, Vec<TileSide>> {
-    let mut map: HashMap<String, Vec<TileSide>> = HashMap::new();
+fn read_tiled_masks() -> HashMap<String, TileMask> {
+    let mut map: HashMap<String, TileMask> = HashMap::new();
     let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR") else {
         return map;
     };
@@ -184,17 +114,16 @@ fn read_tiled_sides() -> HashMap<String, Vec<TileSide>> {
         return map;
     };
     for line in content.lines() {
-        let Some((app_id, side_str)) = line.split_once('\t') else {
+        let Some((app_id, region_str)) = line.split_once('\t') else {
             continue;
         };
-        let side = match side_str.trim() {
-            "left" => TileSide::Left,
-            "right" => TileSide::Right,
-            _ => continue,
+        let Some(mask) = TileMask::from_name(region_str) else {
+            continue;
         };
-        map.entry(app_id.trim().to_ascii_lowercase())
-            .or_default()
-            .push(side);
+        let key = app_id.trim().to_ascii_lowercase();
+        map.entry(key)
+            .and_modify(|m| *m = m.union(mask))
+            .or_insert(mask);
     }
     map
 }
@@ -214,7 +143,7 @@ fn update_slot_visuals(
     btn: &Button,
     ring: &DockRingOverlay,
     wins: &[&ToplevelInfo],
-    tiled: &HashMap<String, Vec<TileSide>>,
+    tiled: &HashMap<String, TileMask>,
 ) {
     btn.remove_css_class("is-running");
     btn.remove_css_class("is-active");
@@ -237,30 +166,21 @@ fn update_slot_visuals(
         return;
     }
 
-    let mut has_left = false;
-    let mut has_right = false;
+    let mut mask = TileMask::EMPTY;
     for w in wins.iter().filter(|w| !w.minimized) {
         let key = w.app_id.trim().to_ascii_lowercase();
-        if let Some(sides) = tiled.get(&key) {
-            for &s in sides {
-                match s {
-                    TileSide::Left => has_left = true,
-                    TileSide::Right => has_right = true,
-                }
-            }
+        if let Some(&m) = tiled.get(&key) {
+            mask = mask.union(m);
         }
     }
 
-    let kind = match (has_left, has_right) {
-        (true, false) => DockRingKind::Tiled {
-            side: TileSide::Left,
+    let kind = if !mask.is_empty() && !mask.is_full() {
+        DockRingKind::Tiled {
+            mask,
             active: any_active,
-        },
-        (false, true) => DockRingKind::Tiled {
-            side: TileSide::Right,
-            active: any_active,
-        },
-        _ => DockRingKind::Running { active: any_active },
+        }
+    } else {
+        DockRingKind::Running { active: any_active }
     };
     ring.set_kind(kind);
 }
@@ -273,7 +193,7 @@ fn dismiss_panels() {
 fn handle_app_click(
     wins: &[ToplevelInfo],
     client: &Option<ToplevelClient>,
-    fallback_commands: Option<&[&str]>,
+    fallback_desktop_id: Option<&str>,
 ) {
     dismiss_panels();
 
@@ -290,16 +210,484 @@ fn handle_app_click(
         return;
     }
 
-    if let Some(cmds) = fallback_commands {
-        spawn_first_available(cmds);
+    if let Some(id) = fallback_desktop_id {
+        pins::launch_desktop_id(id);
     }
 }
 
 #[derive(Clone)]
 struct PinnedSlot {
-    entry: &'static DockApp,
+    desktop_id: String,
+    overlay: Overlay,
     btn: Button,
     ring: DockRingOverlay,
+    current_y: Rc<Cell<f64>>,
+    target_y: Rc<Cell<f64>>,
+}
+
+#[derive(Default)]
+struct DragReorderState {
+    active_id: Option<String>,
+    start_y: f64,
+    hold_gen: u64,
+    suppress_click: bool,
+    animating: bool,
+}
+
+#[derive(Clone)]
+struct DockAppsState {
+    pinned_fixed: Fixed,
+    running_box: gtk4::Box,
+    divider: gtk4::Box,
+    pinned_ids: Rc<RefCell<Vec<String>>>,
+    pinned_slots: Rc<RefCell<Vec<PinnedSlot>>>,
+    drag: Rc<RefCell<DragReorderState>>,
+    current_windows: Rc<RefCell<Vec<ToplevelInfo>>>,
+    last_tiled: Rc<RefCell<HashMap<String, TileMask>>>,
+    tl_client: Option<ToplevelClient>,
+}
+
+impl DockAppsState {
+    fn ensure_spring_animation(&self) {
+        {
+            let mut d = self.drag.borrow_mut();
+            if d.animating {
+                return;
+            }
+            d.animating = true;
+        }
+
+        let state = self.clone();
+        self.pinned_fixed.add_tick_callback(move |fixed, _| {
+            let active_id = state.drag.borrow().active_id.clone();
+            let slots = state.pinned_slots.borrow();
+            let mut still_moving = false;
+
+            for slot in slots.iter() {
+                if active_id.as_deref() == Some(slot.desktop_id.as_str()) {
+                    continue;
+                }
+                let cy = slot.current_y.get();
+                let ty = slot.target_y.get();
+                let diff = ty - cy;
+                if diff.abs() > 0.35 {
+                    let next_y = cy + diff * 0.28;
+                    slot.current_y.set(next_y);
+                    fixed.move_(&slot.overlay, SLOT_X, next_y);
+                    still_moving = true;
+                } else if (cy - ty).abs() > 0.01 {
+                    slot.current_y.set(ty);
+                    fixed.move_(&slot.overlay, SLOT_X, ty);
+                }
+            }
+
+            if still_moving || active_id.is_some() {
+                glib::ControlFlow::Continue
+            } else {
+                state.drag.borrow_mut().animating = false;
+                glib::ControlFlow::Break
+            }
+        });
+    }
+
+    fn begin_drag_for(&self, desktop_id: &str) {
+        let slots = self.pinned_slots.borrow();
+        let Some(idx) = slots.iter().position(|s| s.desktop_id == desktop_id) else {
+            return;
+        };
+        let slot = &slots[idx];
+        slot.btn.add_css_class("is-dragging");
+        let start_y = slot.current_y.get();
+        drop(slots);
+
+        {
+            let mut d = self.drag.borrow_mut();
+            d.active_id = Some(desktop_id.to_string());
+            d.start_y = start_y;
+            d.suppress_click = true;
+        }
+        self.ensure_spring_animation();
+    }
+
+    fn update_drag_for(&self, desktop_id: &str, offset_y: f64) {
+        let is_active = self.drag.borrow().active_id.as_deref() == Some(desktop_id);
+        if !is_active {
+            if offset_y.abs() > 14.0 {
+                self.begin_drag_for(desktop_id);
+            } else {
+                return;
+            }
+        }
+
+        let start_y = self.drag.borrow().start_y;
+        let mut slots = self.pinned_slots.borrow_mut();
+        let len = slots.len();
+        if len <= 1 {
+            return;
+        }
+        let Some(cur_idx) = slots.iter().position(|s| s.desktop_id == desktop_id) else {
+            return;
+        };
+
+        let max_y = (len.saturating_sub(1)) as f64 * SLOT_STEP;
+        let drag_y = (start_y + offset_y).clamp(0.0, max_y);
+        slots[cur_idx].current_y.set(drag_y);
+        self.pinned_fixed
+            .move_(&slots[cur_idx].overlay, SLOT_X, drag_y);
+
+        let new_idx = ((drag_y + SLOT_STEP * 0.5) / SLOT_STEP)
+            .floor()
+            .clamp(0.0, (len - 1) as f64) as usize;
+
+        if new_idx != cur_idx {
+            let moved = slots.remove(cur_idx);
+            slots.insert(new_idx, moved);
+            for (i, s) in slots.iter().enumerate() {
+                s.target_y.set(i as f64 * SLOT_STEP);
+            }
+            let new_ids: Vec<String> = slots.iter().map(|s| s.desktop_id.clone()).collect();
+            *self.pinned_ids.borrow_mut() = new_ids;
+        }
+    }
+
+    fn finish_drag_for(&self, desktop_id: &str) {
+        let was_active = {
+            let mut d = self.drag.borrow_mut();
+            d.hold_gen = d.hold_gen.wrapping_add(1);
+            if d.active_id.as_deref() == Some(desktop_id) {
+                d.active_id = None;
+                true
+            } else {
+                false
+            }
+        };
+
+        if !was_active {
+            return;
+        }
+
+        let new_order: Vec<String> = {
+            let slots = self.pinned_slots.borrow();
+            for (i, s) in slots.iter().enumerate() {
+                s.btn.remove_css_class("is-dragging");
+                s.target_y.set(i as f64 * SLOT_STEP);
+            }
+            slots.iter().map(|s| s.desktop_id.clone()).collect()
+        };
+
+        pins::save_pins(&new_order);
+        self.ensure_spring_animation();
+    }
+
+    fn open_icon_context_menu(
+        &self,
+        anchor: &Button,
+        title: &str,
+        desktop_id: Option<String>,
+        wins: Vec<ToplevelInfo>,
+    ) {
+        dismiss_panels();
+        let mut items: Vec<ContextMenuItem> = Vec::new();
+
+        if let Some(ref did) = desktop_id {
+            let did_launch = did.clone();
+            let launch_label = if wins.is_empty() {
+                "Open"
+            } else {
+                "New Window"
+            };
+            items.push(ContextMenuItem::new(
+                launch_label,
+                "window-new-symbolic",
+                move || {
+                    pins::launch_desktop_id(&did_launch);
+                },
+            ));
+        }
+
+        if let Some(tl) = self.tl_client.clone()
+            && !wins.is_empty()
+        {
+            let all_min = wins.iter().all(|w| w.minimized);
+            let target_id = if all_min {
+                wins[0].id
+            } else {
+                wins.iter()
+                    .find(|w| w.activated && !w.minimized)
+                    .or_else(|| wins.iter().find(|w| !w.minimized))
+                    .map(|w| w.id)
+                    .unwrap_or(wins[0].id)
+            };
+            let (lbl, icon) = if all_min {
+                ("Restore", "window-restore-symbolic")
+            } else {
+                ("Minimize", "window-minimize-symbolic")
+            };
+            items.push(ContextMenuItem::new(lbl, icon, move || {
+                if all_min {
+                    tl.send(ToplevelCmd::Activate(target_id));
+                } else {
+                    tl.send(ToplevelCmd::Minimize(target_id));
+                }
+            }));
+        }
+
+        if let Some(ref did) = desktop_id {
+            let currently_pinned = pins::is_pinned(&self.pinned_ids.borrow(), did);
+            let did_pin = did.clone();
+            let state_ref = self.clone();
+            if currently_pinned {
+                items.push(ContextMenuItem::new(
+                    "Unpin from Dock",
+                    "list-remove-symbolic",
+                    move || {
+                        if pins::unpin(&did_pin) {
+                            state_ref.reload_pins();
+                        }
+                    },
+                ));
+            } else {
+                items.push(ContextMenuItem::new(
+                    "Pin to Dock",
+                    "view-pin-symbolic",
+                    move || {
+                        if pins::pin(&did_pin) {
+                            state_ref.reload_pins();
+                        }
+                    },
+                ));
+            }
+        }
+
+        if let Some(tl) = self.tl_client.clone()
+            && !wins.is_empty()
+        {
+            let close_ids: Vec<u64> = wins.iter().map(|w| w.id).collect();
+            let close_label = if close_ids.len() == 1 {
+                "Close Window".to_string()
+            } else {
+                format!("Close All ({})", close_ids.len())
+            };
+            items.push(
+                ContextMenuItem::new(close_label, "window-close-symbolic", move || {
+                    for id in &close_ids {
+                        tl.send(ToplevelCmd::Close(*id));
+                    }
+                })
+                .destructive()
+                .with_separator(),
+            );
+        }
+
+        if !items.is_empty() {
+            show_context_menu(anchor, title, PositionType::Right, items);
+        }
+    }
+
+    fn reload_pins(&self) {
+        let loaded = pins::load_pins();
+        *self.pinned_ids.borrow_mut() = loaded.clone();
+
+        while let Some(child) = self.pinned_fixed.first_child() {
+            self.pinned_fixed.remove(&child);
+        }
+        self.pinned_slots.borrow_mut().clear();
+
+        let total_height = if loaded.is_empty() {
+            0
+        } else {
+            ((loaded.len() as f64) * SLOT_STEP - SLOT_GAP).round() as i32
+        };
+        self.pinned_fixed.set_size_request(DOCK_WIDTH, total_height);
+
+        for (idx, desktop_id) in loaded.into_iter().enumerate() {
+            let (icon, tooltip) = resolve_icon_for_desktop_id(&desktop_id);
+            let btn = make_dock_button_with_image(icon, &tooltip, "eon-dock-btn");
+            let (overlay, ring_ov) = wrap_with_ring(&btn);
+            let y = idx as f64 * SLOT_STEP;
+
+            let wins_ref = Rc::clone(&self.current_windows);
+            let client_ref = self.tl_client.clone();
+            let drag_click_ref = Rc::clone(&self.drag);
+            let did_click = desktop_id.clone();
+            btn.connect_clicked(move |_| {
+                if drag_click_ref.borrow().suppress_click {
+                    drag_click_ref.borrow_mut().suppress_click = false;
+                    return;
+                }
+                let matched: Vec<ToplevelInfo> = wins_ref
+                    .borrow()
+                    .iter()
+                    .filter(|w| pins::matches_desktop_id(&did_click, &w.app_id))
+                    .cloned()
+                    .collect();
+                handle_app_click(&matched, &client_ref, Some(&did_click));
+            });
+
+            // Hold-and-drag reorder gesture (button 1) with smooth 60fps spring animation
+            let drag_gesture = GestureDrag::new();
+            drag_gesture.set_button(1);
+
+            let state_begin = self.clone();
+            let did_begin = desktop_id.clone();
+            drag_gesture.connect_drag_begin(move |_, _, _| {
+                let hold_token = {
+                    let mut d = state_begin.drag.borrow_mut();
+                    d.hold_gen = d.hold_gen.wrapping_add(1);
+                    d.suppress_click = false;
+                    d.hold_gen
+                };
+                let state_timer = state_begin.clone();
+                let did_timer = did_begin.clone();
+                glib::timeout_add_local_once(Duration::from_millis(HOLD_TO_DRAG_MS), move || {
+                    if state_timer.drag.borrow().hold_gen == hold_token {
+                        state_timer.begin_drag_for(&did_timer);
+                    }
+                });
+            });
+
+            let state_upd = self.clone();
+            let did_upd = desktop_id.clone();
+            drag_gesture.connect_drag_update(move |_, _, offset_y| {
+                state_upd.update_drag_for(&did_upd, offset_y);
+            });
+
+            let state_end = self.clone();
+            let did_end = desktop_id.clone();
+            drag_gesture.connect_drag_end(move |_, _, _| {
+                state_end.finish_drag_for(&did_end);
+            });
+            btn.add_controller(drag_gesture);
+
+            // Right-click context menu on pinned icon
+            let rclick = GestureClick::new();
+            rclick.set_button(3);
+            let state_ctx = self.clone();
+            let btn_ctx = btn.clone();
+            let did_ctx = desktop_id.clone();
+            let title_ctx = tooltip.clone();
+            rclick.connect_pressed(move |gesture, _, _, _| {
+                gesture.set_state(EventSequenceState::Claimed);
+                state_ctx.drag.borrow_mut().hold_gen =
+                    state_ctx.drag.borrow().hold_gen.wrapping_add(1);
+                let matched: Vec<ToplevelInfo> = state_ctx
+                    .current_windows
+                    .borrow()
+                    .iter()
+                    .filter(|w| pins::matches_desktop_id(&did_ctx, &w.app_id))
+                    .cloned()
+                    .collect();
+                state_ctx.open_icon_context_menu(
+                    &btn_ctx,
+                    &title_ctx,
+                    Some(did_ctx.clone()),
+                    matched,
+                );
+            });
+            btn.add_controller(rclick);
+
+            self.pinned_fixed.put(&overlay, SLOT_X, y);
+            self.pinned_slots.borrow_mut().push(PinnedSlot {
+                desktop_id,
+                overlay,
+                btn,
+                ring: ring_ov,
+                current_y: Rc::new(Cell::new(y)),
+                target_y: Rc::new(Cell::new(y)),
+            });
+        }
+
+        self.refresh_windows();
+    }
+
+    fn refresh_windows(&self) {
+        let snap = self.current_windows.borrow().clone();
+        let tiled = self.last_tiled.borrow().clone();
+        let pinned_ids = self.pinned_ids.borrow().clone();
+
+        for slot in self.pinned_slots.borrow().iter() {
+            let matched: Vec<&ToplevelInfo> = snap
+                .iter()
+                .filter(|w| pins::matches_desktop_id(&slot.desktop_id, &w.app_id))
+                .collect();
+            update_slot_visuals(&slot.btn, &slot.ring, &matched, &tiled);
+        }
+
+        while let Some(child) = self.running_box.first_child() {
+            self.running_box.remove(&child);
+        }
+
+        let mut groups: Vec<(String, Vec<ToplevelInfo>)> = Vec::new();
+        for win in &snap {
+            if pinned_ids
+                .iter()
+                .any(|pid| pins::matches_desktop_id(pid, &win.app_id))
+            {
+                continue;
+            }
+            let key = if win.app_id.trim().is_empty() {
+                format!("win-{}", win.id)
+            } else {
+                win.app_id.trim().to_ascii_lowercase()
+            };
+            if let Some((_, list)) = groups.iter_mut().find(|(k, _)| k == &key) {
+                list.push(win.clone());
+            } else {
+                groups.push((key, vec![win.clone()]));
+            }
+        }
+
+        let has_unpinned = !groups.is_empty();
+        self.running_box.set_visible(has_unpinned);
+        self.divider
+            .set_visible(has_unpinned && !pinned_ids.is_empty());
+
+        for (_, group_wins) in groups {
+            let first = &group_wins[0];
+            let desktop_id = pins::resolve_desktop_id_for_app_id(&first.app_id);
+            let tooltip = desktop_id
+                .as_deref()
+                .and_then(pins::find_app_info)
+                .map(|i| i.name().to_string())
+                .unwrap_or_else(|| {
+                    if first.title.trim().is_empty() {
+                        first.app_id.clone()
+                    } else {
+                        first.title.clone()
+                    }
+                });
+            let icon = resolve_icon_for_app(&first.app_id);
+            let btn = make_dock_button_with_image(icon, &tooltip, "eon-dock-btn");
+            let (overlay, ring_ov) = wrap_with_ring(&btn);
+            let refs: Vec<&ToplevelInfo> = group_wins.iter().collect();
+            update_slot_visuals(&btn, &ring_ov, &refs, &tiled);
+
+            let wins_click = group_wins.clone();
+            let tl = self.tl_client.clone();
+            btn.connect_clicked(move |_| handle_app_click(&wins_click, &tl, None));
+
+            // Right-click context menu on unpinned running icon
+            let rclick = GestureClick::new();
+            rclick.set_button(3);
+            let state_ctx = self.clone();
+            let btn_ctx = btn.clone();
+            let wins_ctx = group_wins.clone();
+            let title_ctx = tooltip.clone();
+            let did_ctx = desktop_id.clone();
+            rclick.connect_pressed(move |gesture, _, _, _| {
+                gesture.set_state(EventSequenceState::Claimed);
+                state_ctx.open_icon_context_menu(
+                    &btn_ctx,
+                    &title_ctx,
+                    did_ctx.clone(),
+                    wins_ctx.clone(),
+                );
+            });
+            btn.add_controller(rclick);
+
+            self.running_box.append(&overlay);
+        }
+    }
 }
 
 fn build_ui(app: &adw::Application) {
@@ -320,15 +708,25 @@ fn build_ui(app: &adw::Application) {
         window.set_anchor(Edge::Bottom, true);
         window.set_anchor(Edge::Left, true);
         window.set_size_request(DOCK_WIDTH, -1);
-        window.auto_exclusive_zone_enable();
+        window.set_exclusive_zone(DOCK_WIDTH);
     } else {
         window.set_default_size(DOCK_WIDTH, 720);
     }
 
     let root = gtk4::Box::new(Orientation::Vertical, 0);
     root.add_css_class("eon-dock-bar");
-    root.set_halign(Align::Fill);
+    root.set_size_request(DOCK_WIDTH, -1);
+    root.set_halign(Align::Start);
     root.set_vexpand(true);
+
+    let dock_revealer = Revealer::builder()
+        .transition_type(RevealerTransitionType::SlideRight)
+        .transition_duration(260)
+        .reveal_child(true)
+        .halign(Align::Start)
+        .vexpand(true)
+        .child(&root)
+        .build();
 
     // Top: Eon OS 3-zone telemetry ring, morphing smoothly into 34px Power button.
     let ring = TelemetryRingWidget::new(RING_SIZE);
@@ -363,21 +761,148 @@ fn build_ui(app: &adw::Application) {
     ring_wrap.append(&reboot_rev);
     root.append(&ring_wrap);
 
-    // Poll clock & telemetry every 2 seconds for the ring.
+    // Poll clock & zero-fork sysfs telemetry every 2 seconds for the ring.
     let ring_poll = ring.clone();
     glib::timeout_add_seconds_local(2, move || {
-        ring_poll.update_snapshot(TelemetrySnapshot::collect());
+        ring_poll.update_snapshot(TelemetrySnapshot::collect_dock());
         glib::ControlFlow::Continue
     });
 
-    // Flexible empty middle spacer (clicking dismisses open Control Center / Drawer).
+    // Invisible 10x10 bottom-left hot-corner sensor window shown ONLY while dock is hidden.
+    // Moving the pointer (or clicking) into the bottom-left corner brings the dock back.
+    let hot_corner = Window::builder()
+        .application(app)
+        .decorated(false)
+        .visible(false)
+        .build();
+    hot_corner.add_css_class("eon-dock-hot-corner-window");
+    if gtk4_layer_shell::is_supported() {
+        hot_corner.init_layer_shell();
+        hot_corner.set_namespace(Some("eon-dock-hotcorner"));
+        hot_corner.set_layer(Layer::Overlay);
+        hot_corner.set_anchor(Edge::Bottom, true);
+        hot_corner.set_anchor(Edge::Left, true);
+        hot_corner.set_exclusive_zone(0);
+        hot_corner.set_keyboard_mode(KeyboardMode::None);
+    }
+    let hc_box = gtk4::Box::new(Orientation::Horizontal, 0);
+    hc_box.add_css_class("eon-dock-hot-corner");
+    hc_box.set_size_request(10, 10);
+    hc_box.set_can_target(true);
+    hot_corner.set_child(Some(&hc_box));
+
+    let dock_hidden = Rc::new(Cell::new(false));
+    let dock_anim_gen = Rc::new(Cell::new(0u64));
+    const DOCK_SLIDE_MS: u64 = 260;
+
+    let hide_dock: Rc<dyn Fn()> = {
+        let win = window.clone();
+        let hc = hot_corner.clone();
+        let rev = dock_revealer.clone();
+        let hidden = Rc::clone(&dock_hidden);
+        let anim_gen = Rc::clone(&dock_anim_gen);
+        Rc::new(move || {
+            if hidden.get() {
+                return;
+            }
+            dismiss_panels();
+            hidden.set(true);
+            let token = anim_gen.get().wrapping_add(1);
+            anim_gen.set(token);
+
+            // Smoothly slide the dock rail behind the left edge of the screen.
+            rev.set_reveal_child(false);
+
+            let win_c = win.clone();
+            let hc_c = hc.clone();
+            let gen_c = Rc::clone(&anim_gen);
+            glib::timeout_add_local_once(Duration::from_millis(DOCK_SLIDE_MS + 15), move || {
+                if gen_c.get() != token {
+                    return;
+                }
+                if gtk4_layer_shell::is_supported() {
+                    win_c.set_exclusive_zone(0);
+                }
+                win_c.set_visible(false);
+                hc_c.set_visible(true);
+                hc_c.present();
+            });
+        })
+    };
+    let show_dock: Rc<dyn Fn()> = {
+        let win = window.clone();
+        let hc = hot_corner.clone();
+        let rev = dock_revealer.clone();
+        let hidden = Rc::clone(&dock_hidden);
+        let anim_gen = Rc::clone(&dock_anim_gen);
+        Rc::new(move || {
+            if !hidden.get() {
+                return;
+            }
+            hidden.set(false);
+            let token = anim_gen.get().wrapping_add(1);
+            anim_gen.set(token);
+            hc.set_visible(false);
+
+            let was_hidden_window = !win.is_visible();
+            if was_hidden_window {
+                // Start collapsed off-screen so Revealer glides in smoothly from the left edge.
+                rev.set_transition_duration(0);
+                rev.set_reveal_child(false);
+                rev.set_transition_duration(DOCK_SLIDE_MS as u32);
+                if gtk4_layer_shell::is_supported() {
+                    win.set_exclusive_zone(DOCK_WIDTH);
+                }
+                win.set_visible(true);
+                win.present();
+
+                let rev_c = rev.clone();
+                let gen_c = Rc::clone(&anim_gen);
+                glib::timeout_add_local_once(Duration::from_millis(16), move || {
+                    if gen_c.get() == token {
+                        rev_c.set_reveal_child(true);
+                    }
+                });
+            } else {
+                // Reversing mid-hide: smoothly glide back from current slide position.
+                if gtk4_layer_shell::is_supported() {
+                    win.set_exclusive_zone(DOCK_WIDTH);
+                }
+                rev.set_reveal_child(true);
+            }
+        })
+    };
+
+    {
+        let show_enter = Rc::clone(&show_dock);
+        let hc_motion = EventControllerMotion::new();
+        hc_motion.connect_enter(move |_, _, _| show_enter());
+        hc_box.add_controller(hc_motion);
+
+        let show_click = Rc::clone(&show_dock);
+        let hc_click = GestureClick::new();
+        hc_click.set_button(0);
+        hc_click.connect_pressed(move |_, _, _, _| show_click());
+        hc_box.add_controller(hc_click);
+    }
+
+    // Flexible empty middle spacer:
+    //   - Single-click dismisses open Control Center / Drawer
+    //   - Double-click hides the dock cleanly (restorable via bottom-left hot corner)
     let spacer = gtk4::Box::new(Orientation::Vertical, 0);
     spacer.set_vexpand(true);
     spacer.set_hexpand(true);
     spacer.set_can_target(true);
     let spacer_click = GestureClick::new();
     spacer_click.set_button(0);
-    spacer_click.connect_pressed(|_, _, _, _| dismiss_panels());
+    let hide_on_dbl = Rc::clone(&hide_dock);
+    spacer_click.connect_pressed(move |_, n_press, _, _| {
+        if n_press == 2 {
+            hide_on_dbl();
+        } else {
+            dismiss_panels();
+        }
+    });
     spacer.add_controller(spacer_click);
     root.append(&spacer);
 
@@ -386,7 +911,6 @@ fn build_ui(app: &adw::Application) {
         Some((c, rx)) => (Some(c), Some(rx)),
         None => (None, None),
     };
-    let current_windows: Rc<RefCell<Vec<ToplevelInfo>>> = Rc::new(RefCell::new(Vec::new()));
 
     let running_box = gtk4::Box::new(Orientation::Vertical, 10);
     running_box.add_css_class("eon-dock-running");
@@ -400,123 +924,85 @@ fn build_ui(app: &adw::Application) {
     divider.set_visible(false);
     root.append(&divider);
 
-    let pinned_box = gtk4::Box::new(Orientation::Vertical, 10);
-    pinned_box.add_css_class("eon-dock-apps");
-    pinned_box.set_halign(Align::Fill);
+    let pinned_fixed = Fixed::new();
+    pinned_fixed.add_css_class("eon-dock-apps");
+    pinned_fixed.set_halign(Align::Fill);
+    root.append(&pinned_fixed);
 
-    let mut pinned_slots = Vec::new();
-    for entry in PINNED_APPS {
-        let btn = make_dock_button(entry.icon, entry.tooltip, 26, "eon-dock-btn");
-        let (overlay, ring_ov) = wrap_with_ring(&btn);
-
-        let wins_ref = Rc::clone(&current_windows);
-        let client_ref = tl_client.clone();
-        btn.connect_clicked(move |_| {
-            let matched: Vec<ToplevelInfo> = wins_ref
-                .borrow()
-                .iter()
-                .filter(|w| matches_pinned(entry, &w.app_id))
-                .cloned()
-                .collect();
-            handle_app_click(&matched, &client_ref, Some(entry.commands));
-        });
-
-        pinned_box.append(&overlay);
-        pinned_slots.push(PinnedSlot {
-            entry,
-            btn,
-            ring: ring_ov,
-        });
-    }
-    root.append(&pinned_box);
+    let dock_apps = DockAppsState {
+        pinned_fixed,
+        running_box,
+        divider,
+        pinned_ids: Rc::new(RefCell::new(Vec::new())),
+        pinned_slots: Rc::new(RefCell::new(Vec::new())),
+        drag: Rc::new(RefCell::new(DragReorderState::default())),
+        current_windows: Rc::new(RefCell::new(Vec::new())),
+        last_tiled: Rc::new(RefCell::new(HashMap::new())),
+        tl_client,
+    };
+    dock_apps.reload_pins();
 
     if let Some(rx) = tl_rx {
-        let wins_store = Rc::clone(&current_windows);
-        let last_tiled: Rc<RefCell<HashMap<String, Vec<TileSide>>>> =
-            Rc::new(RefCell::new(HashMap::new()));
-        let client_for_unpinned = tl_client.clone();
-        let running_ref = running_box.clone();
-        let divider_ref = divider.clone();
-
-        glib::timeout_add_local(Duration::from_millis(40), move || {
+        let state_poll = dock_apps.clone();
+        let last_tiled_mtime: Rc<Cell<Option<std::time::SystemTime>>> = Rc::new(Cell::new(None));
+        let tiled_path = std::env::var("XDG_RUNTIME_DIR")
+            .ok()
+            .map(|r| std::path::PathBuf::from(r).join("eon-tiled.state"));
+        glib::timeout_add_local(Duration::from_millis(120), move || {
             let mut latest = None;
             while let Ok(snap) = rx.try_recv() {
-                latest = Some(snap);
+                latest = Some(snap.windows);
             }
-            let tiled = read_tiled_sides();
-            let tiled_changed = *last_tiled.borrow() != tiled;
-            let wins_changed = latest.as_ref().is_some_and(|s| *wins_store.borrow() != *s);
+            let wins_changed = latest
+                .as_ref()
+                .is_some_and(|s| *state_poll.current_windows.borrow() != *s);
+
+            // Check tiled-state file only when its mtime changes (avoids disk reads at idle)
+            let cur_mtime = tiled_path
+                .as_ref()
+                .and_then(|p| fs::metadata(p).ok())
+                .and_then(|m| m.modified().ok());
+            let mut tiled_changed = false;
+            if cur_mtime != last_tiled_mtime.get() {
+                last_tiled_mtime.set(cur_mtime);
+                let tiled = read_tiled_masks();
+                if *state_poll.last_tiled.borrow() != tiled {
+                    *state_poll.last_tiled.borrow_mut() = tiled;
+                    tiled_changed = true;
+                }
+            }
 
             if !wins_changed && !tiled_changed {
                 return glib::ControlFlow::Continue;
             }
             if let Some(snap) = latest {
-                *wins_store.borrow_mut() = snap;
+                *state_poll.current_windows.borrow_mut() = snap;
             }
-            *last_tiled.borrow_mut() = tiled.clone();
-            let snap = wins_store.borrow().clone();
-
-            for slot in &pinned_slots {
-                let matched: Vec<&ToplevelInfo> = snap
-                    .iter()
-                    .filter(|w| matches_pinned(slot.entry, &w.app_id))
-                    .collect();
-                update_slot_visuals(&slot.btn, &slot.ring, &matched, &tiled);
-            }
-
-            while let Some(child) = running_ref.first_child() {
-                running_ref.remove(&child);
-            }
-            let mut groups: Vec<(String, Vec<ToplevelInfo>)> = Vec::new();
-            for win in &snap {
-                if PINNED_APPS.iter().any(|e| matches_pinned(e, &win.app_id)) {
-                    continue;
-                }
-                let key = if win.app_id.trim().is_empty() {
-                    format!("win-{}", win.id)
-                } else {
-                    win.app_id.trim().to_ascii_lowercase()
-                };
-                if let Some((_, list)) = groups.iter_mut().find(|(k, _)| k == &key) {
-                    list.push(win.clone());
-                } else {
-                    groups.push((key, vec![win.clone()]));
-                }
-            }
-
-            let has_unpinned = !groups.is_empty();
-            running_ref.set_visible(has_unpinned);
-            divider_ref.set_visible(has_unpinned);
-
-            for (_, group_wins) in groups {
-                let first = &group_wins[0];
-                let tooltip = if first.title.trim().is_empty() {
-                    first.app_id.clone()
-                } else {
-                    first.title.clone()
-                };
-                let icon = resolve_icon_for_app(&first.app_id);
-                let btn = make_dock_button_with_image(icon, &tooltip, "eon-dock-btn");
-                let (overlay, ring_ov) = wrap_with_ring(&btn);
-                let refs: Vec<&ToplevelInfo> = group_wins.iter().collect();
-                update_slot_visuals(&btn, &ring_ov, &refs, &tiled);
-
-                let wins_click = group_wins.clone();
-                let tl = client_for_unpinned.clone();
-                btn.connect_clicked(move |_| handle_app_click(&wins_click, &tl, None));
-                running_ref.append(&overlay);
-            }
-
+            state_poll.refresh_windows();
             glib::ControlFlow::Continue
         });
     }
 
-    // Bottom: circular App Launcher button triggering `eon-drawer` over IPC.
+    // Bottom: circular 3-bar App Launcher button triggering `eon-drawer` over IPC.
     let launcher_wrap = gtk4::Box::new(Orientation::Vertical, 0);
     launcher_wrap.add_css_class("eon-dock-bottom");
     launcher_wrap.set_halign(Align::Center);
-    let launcher =
-        make_dock_button("view-app-grid-symbolic", "Applications", 20, "eon-launcher-btn");
+    let launcher_bars = gtk4::Box::new(Orientation::Vertical, 2);
+    launcher_bars.add_css_class("eon-launcher-bars");
+    launcher_bars.set_halign(Align::Center);
+    launcher_bars.set_valign(Align::Center);
+    for _ in 0..3 {
+        let bar = gtk4::Box::new(Orientation::Horizontal, 0);
+        bar.add_css_class("eon-launcher-bar");
+        launcher_bars.append(&bar);
+    }
+    let launcher = Button::builder()
+        .child(&launcher_bars)
+        .tooltip_text("Applications")
+        .halign(Align::Center)
+        .valign(Align::Center)
+        .build();
+    launcher.add_css_class("eon-launcher-btn");
     launcher.connect_clicked(|_| ipc::send(ipc::SOCK_DRAWER, "toggle"));
     launcher_wrap.append(&launcher);
     root.append(&launcher_wrap);
@@ -525,8 +1011,22 @@ fn build_ui(app: &adw::Application) {
     let ring_ipc = ring.clone();
     let reboot_ipc = reboot_rev.clone();
     let launcher_ipc = launcher.clone();
+    let apps_ipc = dock_apps.clone();
+    let hide_ipc = Rc::clone(&hide_dock);
+    let show_ipc = Rc::clone(&show_dock);
+    let hidden_ipc = Rc::clone(&dock_hidden);
     ipc::listen(ipc::SOCK_DOCK, move |msg| match msg.as_str() {
+        "dock:hide" => hide_ipc(),
+        "dock:show" => show_ipc(),
+        "dock:toggle" => {
+            if hidden_ipc.get() {
+                show_ipc();
+            } else {
+                hide_ipc();
+            }
+        }
         "control:open" => {
+            show_ipc();
             ring_ipc.set_power_mode(true);
             reboot_ipc.set_reveal_child(true);
         }
@@ -535,19 +1035,115 @@ fn build_ui(app: &adw::Application) {
             reboot_ipc.set_reveal_child(false);
         }
         "drawer:open" => {
+            show_ipc();
             launcher_ipc.add_css_class("is-open");
         }
         "drawer:closed" => {
             launcher_ipc.remove_css_class("is-open");
         }
+        "pins:reload" => {
+            apps_ipc.reload_pins();
+        }
+        other if other.starts_with("layout:") => {
+            if let Some(code) = other.strip_prefix("layout:") {
+                ring_ipc.set_layout(code);
+            }
+        }
+        other if other.starts_with("osd:") => {
+            let mut parts = other.split(':');
+            let _ = parts.next(); // "osd"
+            let kind = match parts.next() {
+                Some("volume") => Some(OsdKind::Volume),
+                Some("brightness") => Some(OsdKind::Brightness),
+                _ => None,
+            };
+            if let (Some(kind), Some(pct_s)) = (kind, parts.next())
+                && let Ok(pct) = pct_s.parse::<u8>()
+            {
+                let muted = parts.next().is_some_and(|v| v == "1" || v == "true");
+                let delta = parts
+                    .next()
+                    .and_then(|v| v.parse::<i8>().ok())
+                    .unwrap_or(0);
+                ring_ipc.show_osd(kind, pct, muted, delta);
+            }
+        }
         _ => {}
     });
 
-    window.set_content(Some(&root));
+    // Redraw Cairo dock rings live whenever GNOME Settings accent-color changes
+    let apps_accent = dock_apps.clone();
+    eon_core::accent::watch_accent(move |_| {
+        for slot in apps_accent.pinned_slots.borrow().iter() {
+            slot.ring.queue_redraw();
+        }
+        apps_accent.refresh_windows();
+    });
+
+    window.set_content(Some(&dock_revealer));
     window.present();
 }
 
 fn main() -> glib::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(cmd) = args.first().map(String::as_str) {
+        match cmd {
+            "--volume-up" => {
+                let (pct, muted) = telemetry::step_volume(5);
+                ipc::send(
+                    ipc::SOCK_DOCK,
+                    &format!("osd:volume:{pct}:{}:1", usize::from(muted)),
+                );
+                return glib::ExitCode::SUCCESS;
+            }
+            "--volume-down" => {
+                let (pct, muted) = telemetry::step_volume(-5);
+                ipc::send(
+                    ipc::SOCK_DOCK,
+                    &format!("osd:volume:{pct}:{}:-1", usize::from(muted)),
+                );
+                return glib::ExitCode::SUCCESS;
+            }
+            "--volume-mute" => {
+                let (pct, muted) = telemetry::toggle_mute_and_read();
+                ipc::send(
+                    ipc::SOCK_DOCK,
+                    &format!("osd:volume:{pct}:{}:0", usize::from(muted)),
+                );
+                return glib::ExitCode::SUCCESS;
+            }
+            "--brightness-up" => {
+                let pct = telemetry::step_brightness(5);
+                ipc::send(ipc::SOCK_DOCK, &format!("osd:brightness:{pct}:0:1"));
+                return glib::ExitCode::SUCCESS;
+            }
+            "--brightness-down" => {
+                let pct = telemetry::step_brightness(-5);
+                ipc::send(ipc::SOCK_DOCK, &format!("osd:brightness:{pct}:0:-1"));
+                return glib::ExitCode::SUCCESS;
+            }
+            "--osd" if args.len() >= 3 => {
+                let kind = args[1].as_str();
+                let pct: u8 = args[2].parse().unwrap_or(50).min(100);
+                let muted = args.get(3).is_some_and(|v| v == "mute" || v == "1");
+                let delta: i8 = match args.get(3).map(String::as_str) {
+                    Some("up") | Some("+1") | Some("1") if !muted => 1,
+                    Some("down") | Some("-1") => -1,
+                    _ => args
+                        .get(4)
+                        .and_then(|v| v.parse::<i8>().ok())
+                        .unwrap_or(0),
+                };
+                ipc::send(
+                    ipc::SOCK_DOCK,
+                    &format!("osd:{kind}:{pct}:{}:{delta}", usize::from(muted)),
+                );
+                return glib::ExitCode::SUCCESS;
+            }
+            _ => {}
+        }
+    }
+
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
     app.run()

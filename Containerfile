@@ -66,8 +66,93 @@ RUN apk update && apk add --no-cache \
 RUN mkdir -p /cache/cargo /cache/target /cache/ccache /workspace /run/host-user \
     && chmod -R 1777 /cache /run/host-user
 
-# Lightweight text editor (SSD, matches EON-DE window controls) + PyGObject for eon-greeter
-RUN apk add --no-cache mousepad py3-gobject3
+# Desktop apps (Nautilus, Ptyxis, Epiphany, Mousepad, GNOME Disks, Baobab, File Roller) + GVFS + D-Bus + PyGObject
+RUN apk add --no-cache \
+    nautilus \
+    ptyxis \
+    file-roller \
+    gvfs \
+    epiphany \
+    gnome-disk-utility \
+    baobab \
+    ca-certificates \
+    dbus-x11 \
+    mousepad \
+    py3-gobject3 \
+    && apk del foot || true
+
+# External USB/MTP/SMB/filesystem automount stack + GNOME Calendar, Clocks & Text Editor
+RUN apk add --no-cache \
+    gvfs-mtp \
+    gvfs-gphoto2 \
+    gvfs-afc \
+    gvfs-smb \
+    gvfs-fuse \
+    udiskie \
+    ntfs-3g \
+    exfatprogs \
+    e2fsprogs \
+    gnome-calendar \
+    gnome-clocks \
+    gnome-text-editor \
+    && apk del mousepad || true
+
+# Flatpak App Store (GNOME Software + Flatpak plugin)
+RUN apk add --no-cache \
+    flatpak \
+    gnome-software \
+    gnome-software-plugin-flatpak
+
+# Media & document suite (Amberol Music, Showtime Videos, Loupe Images, Papers PDF + codecs)
+RUN apk add --no-cache \
+    amberol \
+    showtime \
+    loupe \
+    papers \
+    gst-plugins-bad \
+    gst-plugins-ugly \
+    gst-libav
+
+# GNOME Settings (gnome-control-center + schemas), GNOME Camera (snapshot) & Wayland output helper
+RUN apk add --no-cache \
+    gnome-control-center \
+    gnome-settings-daemon \
+    snapshot \
+    wlr-randr
+
+# Desktop portals, Polkit auth agent, NetworkManager secret agent, Keyring & screenshot tool
+RUN apk add --no-cache \
+    xdg-desktop-portal \
+    xdg-desktop-portal-gtk \
+    xdg-desktop-portal-wlr \
+    network-manager-applet \
+    polkit-gnome \
+    gnome-keyring \
+    grim
+
+# Amberol fork (EON Music) build toolchain (GStreamer dev, Blueprint compiler, gettext, curl)
+RUN apk add --no-cache \
+    gstreamer-dev \
+    gst-plugins-base-dev \
+    gst-plugins-bad-dev \
+    blueprint-compiler \
+    gettext-dev \
+    desktop-file-utils \
+    curl
+
+# Default browser (Firefox) + VA-API hardware video decoding stack (matches EONos 01-base-core.sh)
+RUN apk add --no-cache \
+    firefox \
+    libva \
+    libva-utils \
+    intel-media-driver \
+    mesa-va-gallium \
+    ffmpeg-libs \
+    && apk del epiphany || true
+
+# Link workspace EON-DE Firefox policy & preferences into dev container for live preview
+RUN ln -sfn /workspace/config/firefox/policies.json /usr/lib/firefox/distribution/policies.json \
+    && ln -sfn /workspace/config/firefox/eon-de.js /usr/lib/firefox/browser/defaults/preferences/eon-de.js
 
 # Match EONos Alpine 3.25 musl/Wayland runtime contract
 ENV LANG=en_US.UTF-8 \

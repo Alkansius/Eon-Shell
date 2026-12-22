@@ -611,6 +611,20 @@ def resolve_style_path() -> Path | None:
 
 
 def resolve_wallpaper_path(cosmic_bg_config: Path | None = None) -> Path | None:
+    # Check EON-DE wallpaper hint written by EON Surface (synced from GNOME Settings)
+    xdg_cfg = os.environ.get("XDG_CONFIG_HOME")
+    eon_hints = [Path.home() / ".config/eon-de/wallpaper"]
+    if xdg_cfg:
+        eon_hints.insert(0, Path(xdg_cfg) / "eon-de/wallpaper")
+    for hint in eon_hints:
+        try:
+            if hint.is_file():
+                p = Path(hint.read_text(encoding="utf-8", errors="ignore").strip())
+                if p.is_file() and os.access(p, os.R_OK):
+                    return p
+        except OSError:
+            pass
+
     if cosmic_bg_config is not None:
         bg_configs = [cosmic_bg_config]
     else:
@@ -1233,7 +1247,7 @@ def _apply_css(display: Gdk.Display | None) -> None:
     Gtk.StyleContext.add_provider_for_display(
         display,
         provider,
-        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        Gtk.STYLE_PROVIDER_PRIORITY_USER + 10,
     )
 
 

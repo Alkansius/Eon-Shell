@@ -1,40 +1,69 @@
 #!/bin/sh
 # EON-DE Wayland session wrapper for Alpine Linux + OpenRC + elogind + PipeWire.
+# Keeps VT1 completely silent during greeter -> desktop handoff (zero console text).
+
+if [ "${1:-}" != "--with-dbus" ]; then
+    # Clear VT1 framebuffer text & hide cursor immediately on greeter handoff.
+    [ -t 1 ] && printf '\033[2J\033[H\033[?25l' 2>/dev/null || true
+    SESSION_LOG=""
+    if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -w "${XDG_RUNTIME_DIR}" ]; then
+        SESSION_LOG="${XDG_RUNTIME_DIR}/eon-de-session.log"
+    elif [ -n "${HOME:-}" ]; then
+        mkdir -p "${HOME}/.cache" >/dev/null 2>&1 || true
+        [ -w "${HOME}/.cache" ] && SESSION_LOG="${HOME}/.cache/eon-de-session.log"
+    fi
+    if [ -n "$SESSION_LOG" ]; then
+        exec >"$SESSION_LOG" 2>&1
+    else
+        exec >/dev/null 2>&1
+    fi
+fi
+
+if [ "${1:-}" = "--with-dbus" ]; then
+    shift
+elif [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
+    exec dbus-run-session -- "$0" --with-dbus "$@"
+fi
 
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP="EON-DE:wlroots"
+export XDG_SESSION_DESKTOP="EON-DE"
+export MOZ_ENABLE_WAYLAND=1
 export LIBSEAT_BACKEND="${LIBSEAT_BACKEND:-logind}"
 export RUST_MIN_STACK="${RUST_MIN_STACK:-8388608}"
 export MUSL_LOCPATH="${MUSL_LOCPATH:-/usr/share/i18n/locales/musl}"
-export GTK_THEME="Adwaita:dark"
+# Never export GTK_THEME=Adwaita:dark — Libadwaita uses org.freedesktop.portal.Settings color-scheme='prefer-dark'
+unset GTK_THEME
 export XCURSOR_THEME="${XCURSOR_THEME:-breeze_cursors}"
 export XCURSOR_SIZE="${XCURSOR_SIZE:-20}"
 export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-us,ua}"
-export XKB_DEFAULT_OPTIONS="${XKB_DEFAULT_OPTIONS:-grp:alt_shift_toggle}"
+export XKB_DEFAULT_OPTIONS="${XKB_DEFAULT_OPTIONS:-grp:win_space_toggle}"
 
-start_session() {
-    if command -v pipewire >/dev/null 2>&1; then
-        (pipewire >/dev/null 2>&1 &)
-        (sleep 0.3 && wireplumber >/dev/null 2>&1 &)
-        (sleep 0.4 && pipewire-pulse >/dev/null 2>&1 &)
-    fi
-
-    # Start resident Wayland session locker daemon (listens to elogind Lock/PrepareForSleep + SIGUSR1)
-    if [ -x /usr/libexec/eon-greeter ] && [ -r /usr/lib/libgtk4-layer-shell.so.0 ]; then
-        (
-            LD_PRELOAD="/usr/lib/libgtk4-layer-shell.so.0${LD_PRELOAD:+:$LD_PRELOAD}" \
-                /usr/libexec/eon-greeter --locker >/dev/null 2>&1 &
-        )
-    fi
-
-    exec /usr/bin/labwc
-}
-
-if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
-    exec dbus-run-session -- sh -c "$(printf '%s\n' \
-        'if command -v pipewire >/dev/null 2>&1; then pipewire >/dev/null 2>&1 & sleep 0.3; wireplumber >/dev/null 2>&1 & pipewire-pulse >/dev/null 2>&1 & fi' \
-        'if [ -x /usr/libexec/eon-greeter ] && [ -r /usr/lib/libgtk4-layer-shell.so.0 ]; then LD_PRELOAD="/usr/lib/libgtk4-layer-shell.so.0${LD_PRELOAD:+:$LD_PRELOAD}" /usr/libexec/eon-greeter --locker >/dev/null 2>&1 & fi' \
-        'exec /usr/bin/labwc')"
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+    dbus-update-activation-environment --all >/dev/null 2>&1 || true
 fi
 
-start_session
+if command -v xdg-user-dirs-update >/dev/null 2>&1; then
+    xdg-user-dirs-update >/dev/null 2>&1 || true
+fi
+
+if [ -x /usr/libexec/eon-pipewire-start ]; then
+    /usr/libexec/eon-pipewire-start >/dev/null 2>&1 || true
+elif command -v pipewire >/dev/null 2>&1; then
+    (pipewire >/dev/null 2>&1 &)
+    (sleep 0.3 && wireplumber >/dev/null 2>&1 &)
+    (sleep 0.4 && pipewire-pulse >/dev/null 2>&1 &)
+fi
+
+# Start resident Wayland session locker daemon (listens to elogind Lock/PrepareForSleep + SIGUSR1)
+if [ -x /usr/libexec/eon-greeter ] && [ -r /usr/lib/libgtk4-layer-shell.so.0 ]; then
+    (
+        LD_PRELOAD="/usr/lib/libgtk4-layer-shell.so.0${LD_PRELOAD:+:$LD_PRELOAD}" \
+            /usr/libexec/eon-greeter --locker >/dev/null 2>&1 &
+    )
+fi
+
+FRAME_BIN="/usr/bin/eon-frame"
+[ -x "$FRAME_BIN" ] || FRAME_BIN="/usr/bin/labwc"
+
+exec "$FRAME_BIN" "$@"

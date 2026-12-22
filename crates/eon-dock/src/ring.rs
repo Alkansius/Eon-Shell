@@ -10,15 +10,27 @@ use std::time::{Duration, Instant};
 use gtk4::cairo::{self, Context, FillRule, LineCap};
 use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::{Align, DrawingArea, EventControllerMotion, GestureClick, Label, Orientation, Overlay};
+use gtk4::{
+    Align, DrawingArea, EventControllerMotion, GestureClick, Image, Label, Orientation, Overlay,
+};
 
 use eon_core::telemetry::TelemetrySnapshot;
 
 const INDICATOR_REVEAL_SECS: u64 = 7;
+const OSD_REVEAL_SECS: u64 = 5;
 const MORPH_OPEN_MS: f64 = 380.0;
 const MORPH_CLOSE_MS: f64 = 480.0;
 const POWER_MORPH_MS: f64 = 240.0;
+const OSD_MORPH_IN_MS: f64 = 200.0;
+const OSD_MORPH_OUT_MS: f64 = 380.0;
+const OSD_VALUE_MS: f64 = 180.0;
 const POWER_BTN_DIAMETER: f64 = 34.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OsdKind {
+    Volume,
+    Brightness,
+}
 
 #[derive(Clone, Copy)]
 struct Rgba {
@@ -72,6 +84,15 @@ struct RingInner {
     power_mode: bool,
     power_morph: f64,
     power_anim: Option<MorphAnim>,
+    osd_kind: OsdKind,
+    osd_morph: f64,
+    osd_morph_anim: Option<MorphAnim>,
+    osd_level: f64,
+    osd_level_anim: Option<MorphAnim>,
+    osd_muted: bool,
+    osd_token: u64,
+    last_vol_level: Option<f64>,
+    last_bri_level: Option<f64>,
     hovered: bool,
     reveal_token: u64,
     tick_active: bool,
@@ -84,6 +105,9 @@ pub struct TelemetryRingWidget {
     center_box: gtk4::Box,
     time_label: Label,
     layout_label: Label,
+    osd_box: gtk4::Box,
+    osd_icon: Image,
+    osd_value_label: Label,
     state: Rc<RefCell<RingInner>>,
     on_click: Rc<RefCell<Option<Box<dyn Fn()>>>>,
     on_power_click: Rc<RefCell<Option<Box<dyn Fn()>>>>,
@@ -99,6 +123,15 @@ impl TelemetryRingWidget {
             power_mode: false,
             power_morph: 0.0,
             power_anim: None,
+            osd_kind: OsdKind::Volume,
+            osd_morph: 0.0,
+            osd_morph_anim: None,
+            osd_level: initial.volume_pct,
+            osd_level_anim: None,
+            osd_muted: initial.muted,
+            osd_token: 0,
+            last_vol_level: Some(initial.volume_pct),
+            last_bri_level: Some(initial.brightness_pct),
             hovered: false,
             reveal_token: 0,
             tick_active: false,
@@ -119,6 +152,9 @@ impl TelemetryRingWidget {
                 &st.snapshot,
                 st.morph,
                 st.power_morph,
+                st.osd_morph,
+                st.osd_level,
+                st.osd_muted,
                 st.hovered,
             );
         });
@@ -138,6 +174,23 @@ impl TelemetryRingWidget {
         center_box.append(&time_label);
         center_box.append(&layout_label);
 
+        let osd_icon = Image::from_icon_name("audio-volume-high-symbolic");
+        osd_icon.set_pixel_size(13);
+        osd_icon.add_css_class("eon-ring-osd-icon");
+        osd_icon.set_halign(Align::Center);
+
+        let osd_value_label = Label::new(Some("70%"));
+        osd_value_label.add_css_class("eon-ring-osd-value");
+        osd_value_label.set_halign(Align::Center);
+
+        let osd_box = gtk4::Box::new(Orientation::Vertical, 0);
+        osd_box.set_valign(Align::Center);
+        osd_box.set_halign(Align::Center);
+        osd_box.set_can_target(false);
+        osd_box.set_opacity(0.0);
+        osd_box.append(&osd_icon);
+        osd_box.append(&osd_value_label);
+
         let root = Overlay::new();
         root.set_size_request(size, size);
         root.set_halign(Align::Center);
@@ -146,6 +199,7 @@ impl TelemetryRingWidget {
         root.set_tooltip_text(Some(&initial.tooltip()));
         root.set_child(Some(&area));
         root.add_overlay(&center_box);
+        root.add_overlay(&osd_box);
 
         let widget = Self {
             root,
@@ -153,6 +207,9 @@ impl TelemetryRingWidget {
             center_box,
             time_label,
             layout_label,
+            osd_box,
+            osd_icon,
+            osd_value_label,
             state,
             on_click: Rc::new(RefCell::new(None)),
             on_power_click: Rc::new(RefCell::new(None)),
@@ -239,6 +296,15 @@ impl TelemetryRingWidget {
                     duration: Duration::from_millis(180),
                 });
             }
+            if active && st.osd_morph > 0.001 {
+                let from = st.osd_morph;
+                st.osd_morph_anim = Some(MorphAnim {
+                    from,
+                    to: 0.0,
+                    started_at: now,
+                    duration: Duration::from_millis(180),
+                });
+            }
             if active {
                 "Power Off".to_string()
             } else {
@@ -247,6 +313,15 @@ impl TelemetryRingWidget {
         };
         self.root.set_tooltip_text(Some(&tooltip));
         self.ensure_anim_tick();
+    }
+
+    pub fn set_layout(&self, layout: &str) {
+        let clean = layout.trim();
+        if clean.is_empty() {
+            return;
+        }
+        self.layout_label.set_text(clean);
+        self.state.borrow_mut().snapshot.layout = clean.to_string();
     }
 
     pub fn update_snapshot(&self, snapshot: TelemetrySnapshot) {
@@ -260,9 +335,129 @@ impl TelemetryRingWidget {
         self.area.queue_draw();
     }
 
+    pub fn show_osd(&self, kind: OsdKind, pct: u8, muted: bool, delta: i8) {
+        let clamped_pct = pct.min(100);
+        let target_level = if muted {
+            0.0
+        } else {
+            (f64::from(clamped_pct) / 100.0).clamp(0.0, 1.0)
+        };
+
+        let icon_name = match kind {
+            OsdKind::Brightness => "display-brightness-symbolic",
+            OsdKind::Volume => {
+                if muted || clamped_pct == 0 {
+                    "audio-volume-muted-symbolic"
+                } else if clamped_pct < 35 {
+                    "audio-volume-low-symbolic"
+                } else if clamped_pct < 70 {
+                    "audio-volume-medium-symbolic"
+                } else {
+                    "audio-volume-high-symbolic"
+                }
+            }
+        };
+        self.osd_icon.set_icon_name(Some(icon_name));
+        if kind == OsdKind::Volume && muted {
+            self.osd_value_label.set_text("MUTE");
+        } else {
+            self.osd_value_label.set_text(&format!("{clamped_pct}%"));
+        }
+
+        let now = Instant::now();
+        let token = {
+            let mut st = self.state.borrow_mut();
+            let prev_saved = match kind {
+                OsdKind::Volume => st.last_vol_level,
+                OsdKind::Brightness => st.last_bri_level,
+            };
+            match kind {
+                OsdKind::Volume => st.last_vol_level = Some(target_level),
+                OsdKind::Brightness => st.last_bri_level = Some(target_level),
+            }
+
+            let already_showing = st.osd_morph > 0.05 && st.osd_kind == kind;
+            let from_level = if already_showing {
+                st.osd_level
+            } else if delta > 0 {
+                (target_level - 0.10).max(0.0)
+            } else if delta < 0 {
+                (target_level + 0.10).min(1.0)
+            } else {
+                prev_saved.unwrap_or(target_level)
+            };
+
+            st.osd_kind = kind;
+            st.osd_muted = muted;
+            st.osd_level = from_level;
+            if (target_level - from_level).abs() > 0.001 {
+                st.osd_level_anim = Some(MorphAnim {
+                    from: from_level,
+                    to: target_level,
+                    started_at: now,
+                    duration: Duration::from_millis(OSD_VALUE_MS as u64),
+                });
+            } else {
+                st.osd_level_anim = None;
+            }
+
+            if st.osd_morph < 0.999 {
+                let dist = (1.0 - st.osd_morph).abs();
+                let dur_ms = (OSD_MORPH_IN_MS * dist).max(70.0).round() as u64;
+                let from = st.osd_morph;
+                st.osd_morph_anim = Some(MorphAnim {
+                    from,
+                    to: 1.0,
+                    started_at: now,
+                    duration: Duration::from_millis(dur_ms),
+                });
+            }
+
+            if st.morph > 0.001 {
+                let from = st.morph;
+                st.anim = Some(MorphAnim {
+                    from,
+                    to: 0.0,
+                    started_at: now,
+                    duration: Duration::from_millis(160),
+                });
+            }
+
+            st.osd_token = st.osd_token.wrapping_add(1);
+            st.osd_token
+        };
+
+        self.ensure_anim_tick();
+
+        let w = self.clone();
+        glib::timeout_add_seconds_local_once(OSD_REVEAL_SECS as u32, move || {
+            let should_hide = {
+                let mut st = w.state.borrow_mut();
+                if st.osd_token == token && st.osd_morph > 0.001 {
+                    let from = st.osd_morph;
+                    st.osd_morph_anim = Some(MorphAnim {
+                        from,
+                        to: 0.0,
+                        started_at: Instant::now(),
+                        duration: Duration::from_millis(OSD_MORPH_OUT_MS as u64),
+                    });
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_hide {
+                w.ensure_anim_tick();
+            }
+        });
+    }
+
     pub fn trigger_reveal(&self) {
-        if self.state.borrow().power_mode {
-            return;
+        {
+            let st = self.state.borrow();
+            if st.power_mode || st.osd_morph > 0.05 {
+                return;
+            }
         }
         self.start_morph(1.0);
         let token = {
@@ -316,7 +511,11 @@ impl TelemetryRingWidget {
             let mut st = self.state.borrow_mut();
             if st.tick_active {
                 false
-            } else if st.anim.is_some() || st.power_anim.is_some() {
+            } else if st.anim.is_some()
+                || st.power_anim.is_some()
+                || st.osd_morph_anim.is_some()
+                || st.osd_level_anim.is_some()
+            {
                 st.tick_active = true;
                 true
             } else {
@@ -328,7 +527,7 @@ impl TelemetryRingWidget {
             let w = self.clone();
             glib::timeout_add_local(Duration::from_millis(16), move || {
                 let now = Instant::now();
-                let (done, text_alpha) = {
+                let (done, text_alpha, osd_alpha) = {
                     let mut st = w.state.borrow_mut();
                     if let Some(anim) = st.anim {
                         let total = anim.duration.as_secs_f64().max(0.001);
@@ -353,14 +552,43 @@ impl TelemetryRingWidget {
                             st.power_anim = None;
                         }
                     }
-                    let done = st.anim.is_none() && st.power_anim.is_none();
+                    if let Some(anim) = st.osd_morph_anim {
+                        let total = anim.duration.as_secs_f64().max(0.001);
+                        let raw = (now.saturating_duration_since(anim.started_at).as_secs_f64()
+                            / total)
+                            .clamp(0.0, 1.0);
+                        st.osd_morph =
+                            anim.from + (anim.to - anim.from) * ease_in_out_cubic(raw);
+                        if raw >= 1.0 {
+                            st.osd_morph = anim.to;
+                            st.osd_morph_anim = None;
+                        }
+                    }
+                    if let Some(anim) = st.osd_level_anim {
+                        let total = anim.duration.as_secs_f64().max(0.001);
+                        let raw = (now.saturating_duration_since(anim.started_at).as_secs_f64()
+                            / total)
+                            .clamp(0.0, 1.0);
+                        st.osd_level = anim.from + (anim.to - anim.from) * ease_out_cubic(raw);
+                        if raw >= 1.0 {
+                            st.osd_level = anim.to;
+                            st.osd_level_anim = None;
+                        }
+                    }
+                    let done = st.anim.is_none()
+                        && st.power_anim.is_none()
+                        && st.osd_morph_anim.is_none()
+                        && st.osd_level_anim.is_none();
                     if done {
                         st.tick_active = false;
                     }
-                    let text_alpha = (1.0 - st.power_morph * 1.6).clamp(0.0, 1.0);
-                    (done, text_alpha)
+                    let hide_clock = st.power_morph.max(st.osd_morph);
+                    let text_alpha = (1.0 - hide_clock * 1.8).clamp(0.0, 1.0);
+                    let osd_alpha = ((st.osd_morph - 0.25) / 0.75).clamp(0.0, 1.0);
+                    (done, text_alpha, osd_alpha)
                 };
                 w.center_box.set_opacity(text_alpha);
+                w.osd_box.set_opacity(osd_alpha);
                 w.area.queue_draw();
                 if done {
                     glib::ControlFlow::Break
@@ -370,6 +598,11 @@ impl TelemetryRingWidget {
             });
         }
     }
+}
+
+fn ease_out_cubic(t: f64) -> f64 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
 }
 
 fn ease_in_out_cubic(t: f64) -> f64 {
@@ -408,6 +641,7 @@ fn split_visual_segments<const N: usize>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_ring(
     cr: &Context,
     width: f64,
@@ -415,13 +649,17 @@ fn draw_ring(
     snapshot: &TelemetrySnapshot,
     morph: f64,
     power_morph: f64,
+    osd_morph: f64,
+    osd_level: f64,
+    osd_muted: bool,
     hovered: bool,
 ) {
     cr.set_antialias(cairo::Antialias::Best);
     let side = width.min(height);
     let cx = width * 0.5;
     let cy = height * 0.5;
-    let p = power_morph.clamp(0.0, 1.0);
+    let o = osd_morph.clamp(0.0, 1.0);
+    let p = (power_morph * (1.0 - o)).clamp(0.0, 1.0);
 
     // Smoothly shrink from the 46px telemetry ring down to the 34px Power button (matches Reboot/Lock).
     let ring_stroke_w = (side * 0.072).clamp(2.4, 3.4);
@@ -432,9 +670,13 @@ fn draw_ring(
     let power_radius = (POWER_BTN_DIAMETER * 0.5 - power_stroke_w * 0.5).max(5.0);
     let radius = lerp(ring_radius, power_radius, p);
 
-    let t = (morph * (1.0 - p)).clamp(0.0, 1.0);
+    let t = (morph * (1.0 - p) * (1.0 - o)).clamp(0.0, 1.0);
+    let is_offline = snapshot.net_bars() == 0;
+    let offline_col = Rgba::rgb8(0xE8, 0x9B, 0x3C);
     let accent = if p > 0.5 && hovered {
         Rgba::rgb8(0xF8, 0x71, 0x71)
+    } else if is_offline && p <= 0.5 {
+        offline_col
     } else {
         Rgba::rgb8(0x37, 0xC7, 0xC9)
     };
@@ -452,7 +694,49 @@ fn draw_ring(
         let _ = cr.fill();
     }
 
-    if t <= 0.001 {
+    if o > 0.005 {
+        // Subtle fuchsia obsidian fill behind the OSD icon & percentage.
+        let inner_bg = Rgba::rgba(0.91, 0.11, 0.96, 0.11 * o);
+        cr.new_path();
+        cr.arc(cx, cy, (radius - stroke_w * 0.5).max(1.0), 0.0, 2.0 * PI);
+        inner_bg.apply(cr);
+        let _ = cr.fill();
+
+        let fuchsia = Rgba::rgb8(0xE8, 0x1C, 0xF5);
+        let fuchsia_track = Rgba::rgba(0.91, 0.11, 0.96, 0.22);
+        let track_col = accent.lerp(fuchsia_track, o);
+        let active_col = accent.lerp(fuchsia, o);
+        let level = if osd_muted {
+            0.0
+        } else {
+            osd_level.clamp(0.0, 1.0)
+        };
+
+        // Full ring ghost track underneath.
+        fill_solid_ring(cr, cx, cy, radius, lerp(stroke_w, stroke_w * 0.78, o), track_col);
+
+        // Active pink arc starting at 12 o'clock (-PI/2):
+        // increasing level animates clockwise, decreasing animates counter-clockwise.
+        let vis_level = lerp(1.0, level, o);
+        if vis_level >= 0.992 {
+            fill_solid_ring(cr, cx, cy, radius, stroke_w, active_col);
+        } else if vis_level > 0.005 {
+            let cap_rad = (stroke_w * 0.5) / radius;
+            let start = -PI * 0.5;
+            let span = (2.0 * PI * vis_level).min(2.0 * PI - 2.0 * cap_rad);
+            fill_rounded_arc(
+                cr,
+                cx,
+                cy,
+                radius,
+                start,
+                start + span.max(0.01),
+                stroke_w,
+                o,
+                active_col,
+            );
+        }
+    } else if t <= 0.001 {
         fill_solid_ring(cr, cx, cy, radius, stroke_w, accent);
     } else {
         let cap_roundness = t;
@@ -523,8 +807,15 @@ fn draw_ring(
             cap_rad,
         );
         let lit_bars = snapshot.net_bars();
+        let net_offline_seg = Rgba::rgba(0.94, 0.38, 0.34, 0.65);
         for (idx, (c0, c1)) in net_segs.into_iter().enumerate() {
-            let target_col = if (idx as u8) < lit_bars { accent } else { ghost };
+            let target_col = if lit_bars == 0 {
+                net_offline_seg
+            } else if (idx as u8) < lit_bars {
+                Rgba::rgb8(0x37, 0xC7, 0xC9)
+            } else {
+                ghost
+            };
             fill_rounded_arc(
                 cr,
                 cx,

@@ -6,14 +6,16 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use eon_core::ipc;
+use eon_core::menu::{ContextMenuItem, show_context_menu};
+use eon_core::pins;
 use gtk4::gdk::Key;
 use gtk4::gio::prelude::AppInfoExt;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Button, Entry, EventControllerKey, FlowBox, GestureClick, Image, Label, Orientation,
-    PolicyType, Revealer, RevealerTransitionType, ScrolledWindow, SelectionMode, Window, gio,
-    pango,
+    Align, Button, Entry, EventControllerKey, EventSequenceState, FlowBox, GestureClick, Image,
+    Label, Orientation, PolicyType, PositionType, Revealer, RevealerTransitionType, ScrolledWindow,
+    SelectionMode, Window, gio, pango,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
@@ -52,7 +54,7 @@ impl DrawerApp {
         if gtk4_layer_shell::is_supported() {
             window.init_layer_shell();
             window.set_namespace(Some("eon-drawer"));
-            window.set_layer(Layer::Top);
+            window.set_layer(Layer::Overlay);
             window.set_anchor(Edge::Top, true);
             window.set_anchor(Edge::Bottom, true);
             window.set_anchor(Edge::Left, true);
@@ -69,10 +71,10 @@ impl DrawerApp {
 
         let flow = FlowBox::builder()
             .homogeneous(true)
-            .min_children_per_line(5)
-            .max_children_per_line(5)
-            .column_spacing(6)
-            .row_spacing(14)
+            .min_children_per_line(4)
+            .max_children_per_line(4)
+            .column_spacing(10)
+            .row_spacing(16)
             .selection_mode(SelectionMode::None)
             .valign(Align::Start)
             .build();
@@ -156,18 +158,48 @@ impl DrawerApp {
 
         let click_out = GestureClick::new();
         click_out.set_button(0);
+        click_out.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let d_out = drawer.clone();
         click_out.connect_pressed(move |_, _, _, _| d_out.close());
         backdrop.add_controller(click_out);
 
+        // Fallback capture on the full overlay container in case backdrop shrinks during reveal
+        let win_click = GestureClick::new();
+        win_click.set_button(0);
+        win_click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let d_win = drawer.clone();
+        let rev_w = drawer.revealer.clone();
+        win_click.connect_pressed(move |_, _, x, _| {
+            let panel_w = rev_w.width().max(DRAWER_WIDTH) as f64;
+            if x > panel_w {
+                d_win.close();
+            }
+        });
+        container.add_controller(win_click);
+
         let keys = EventControllerKey::new();
+        let super_only = Rc::new(std::cell::Cell::new(false));
+        let super_p = Rc::clone(&super_only);
         let d_key = drawer.clone();
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == Key::Escape {
+                super_p.set(false);
                 d_key.close();
                 return glib::Propagation::Stop;
             }
+            if matches!(key, Key::Super_L | Key::Super_R) {
+                super_p.set(true);
+                return glib::Propagation::Proceed;
+            }
+            super_p.set(false);
             glib::Propagation::Proceed
+        });
+        let super_r = Rc::clone(&super_only);
+        let d_rel = drawer.clone();
+        keys.connect_key_released(move |_, key, _, _| {
+            if matches!(key, Key::Super_L | Key::Super_R) && super_r.replace(false) {
+                d_rel.close();
+            }
         });
         drawer.window.add_controller(keys);
 
@@ -251,10 +283,11 @@ impl DrawerApp {
                     .unwrap_or_default();
                 !matches!(
                     id.as_str(),
-                    "org.gnome.settings.desktop"
-                        | "gnome-control-center.desktop"
-                        | "com.system76.cosmicsettings.desktop"
+                    "com.system76.cosmicsettings.desktop"
                         | "eon-settings.desktop"
+                        | "org.freedesktop.ibus.setup.desktop"
+                        | "nm-connection-editor.desktop"
+                        | "org.freedesktop.malcontentcontrol.desktop"
                 )
             })
             .filter(|info| {
@@ -302,7 +335,7 @@ fn build_app_tile(info: &gio::AppInfo, name: &str, drawer: DrawerApp) -> gtk4::F
         Some(gicon) => Image::from_gicon(&gicon),
         None => Image::from_icon_name("application-x-executable"),
     };
-    icon.set_pixel_size(28);
+    icon.set_pixel_size(36);
     icon.set_halign(Align::Center);
     icon.set_valign(Align::Center);
     icon.set_vexpand(true);
@@ -317,7 +350,7 @@ fn build_app_tile(info: &gio::AppInfo, name: &str, drawer: DrawerApp) -> gtk4::F
     label.add_css_class("eon-drawer-app-label");
     label.set_halign(Align::Center);
     label.set_ellipsize(pango::EllipsizeMode::End);
-    label.set_max_width_chars(9);
+    label.set_max_width_chars(11);
     label.set_lines(1);
 
     let vbox = gtk4::Box::new(Orientation::Vertical, 5);
@@ -333,10 +366,62 @@ fn build_app_tile(info: &gio::AppInfo, name: &str, drawer: DrawerApp) -> gtk4::F
     btn.add_css_class("eon-drawer-tile-btn");
 
     let info_clone = info.clone();
+    let drawer_click = drawer.clone();
     btn.connect_clicked(move |_| {
         launch_app(&info_clone);
-        drawer.close();
+        drawer_click.close();
     });
+
+    // Right-click context menu on every Applications drawer icon
+    let rclick = GestureClick::new();
+    rclick.set_button(3);
+    let btn_ctx = btn.clone();
+    let info_ctx = info.clone();
+    let name_ctx = name.to_string();
+    let drawer_ctx = drawer.clone();
+    rclick.connect_pressed(move |gesture, _, _, _| {
+        gesture.set_state(EventSequenceState::Claimed);
+        let mut items = Vec::new();
+
+        let info_open = info_ctx.clone();
+        let drawer_open = drawer_ctx.clone();
+        items.push(ContextMenuItem::new(
+            "Open",
+            "media-playback-start-symbolic",
+            move || {
+                launch_app(&info_open);
+                drawer_open.close();
+            },
+        ));
+
+        if let Some(desktop_id) = info_ctx.id().map(|s| s.to_string()) {
+            let currently_pinned = pins::is_pinned(&pins::load_pins(), &desktop_id);
+            if currently_pinned {
+                items.push(ContextMenuItem::new(
+                    "Unpin from Dock",
+                    "list-remove-symbolic",
+                    move || {
+                        if pins::unpin(&desktop_id) {
+                            ipc::send(ipc::SOCK_DOCK, "pins:reload");
+                        }
+                    },
+                ));
+            } else {
+                items.push(ContextMenuItem::new(
+                    "Pin to Dock",
+                    "view-pin-symbolic",
+                    move || {
+                        if pins::pin(&desktop_id) {
+                            ipc::send(ipc::SOCK_DOCK, "pins:reload");
+                        }
+                    },
+                ));
+            }
+        }
+
+        show_context_menu(&btn_ctx, &name_ctx, PositionType::Right, items);
+    });
+    btn.add_controller(rclick);
 
     let child = gtk4::FlowBoxChild::new();
     child.set_focusable(false);
@@ -367,6 +452,23 @@ fn build_ui(app: &adw::Application) {
 }
 
 fn main() -> glib::ExitCode {
+    if let Some(arg) = std::env::args().nth(1) {
+        match arg.as_str() {
+            "--toggle" | "toggle" => {
+                ipc::send(ipc::SOCK_DRAWER, "toggle");
+                return glib::ExitCode::SUCCESS;
+            }
+            "--open" | "open" => {
+                ipc::send(ipc::SOCK_DRAWER, "open");
+                return glib::ExitCode::SUCCESS;
+            }
+            "--close" | "close" => {
+                ipc::send(ipc::SOCK_DRAWER, "close");
+                return glib::ExitCode::SUCCESS;
+            }
+            _ => {}
+        }
+    }
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
     app.run()

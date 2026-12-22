@@ -16,11 +16,11 @@ export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP="EON-DE:wlroots"
 export XCURSOR_THEME="${XCURSOR_THEME:-breeze_cursors}"
 export XCURSOR_SIZE="${XCURSOR_SIZE:-20}"
-export GTK_THEME="Adwaita:dark"
+unset GTK_THEME
 export MUSL_LOCPATH="${MUSL_LOCPATH:-/usr/share/i18n/locales/musl}"
 export RUST_MIN_STACK="${RUST_MIN_STACK:-8388608}"
 export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-us,ua}"
-export XKB_DEFAULT_OPTIONS="${XKB_DEFAULT_OPTIONS:-grp:alt_shift_toggle}"
+export XKB_DEFAULT_OPTIONS="${XKB_DEFAULT_OPTIONS:-grp:win_space_toggle}"
 
 if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -w /run/eon-greeter ]; then
     export XDG_RUNTIME_DIR="/run/eon-greeter"

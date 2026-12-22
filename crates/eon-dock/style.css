@@ -1,11 +1,23 @@
 window.eon-dock-window {
-    background-color: rgba(4, 7, 10, 0.88);
-    border-right: 1px solid rgba(55, 199, 201, 0.14);
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
     font-family: "Inter", "DejaVu Sans", sans-serif;
     color: #f1f5f9;
 }
 
+window.eon-dock-hot-corner-window {
+    background-color: transparent;
+}
+
+.eon-dock-hot-corner {
+    background-color: rgba(0, 0, 0, 0.01);
+}
+
 .eon-dock-bar {
+    background-color: #0c1015;
+    border-right: 1px solid #1e2a34;
     padding: 8px 0 10px 0;
 }
 
@@ -25,7 +37,21 @@ window.eon-dock-window {
 .eon-ring-layout {
     font-size: 8.5px;
     font-weight: 600;
-    color: rgba(226, 232, 240, 0.82);
+    color: #cbd5e1;
+}
+
+.eon-ring-osd-icon {
+    color: #fae8ff;
+    -gtk-icon-style: symbolic;
+}
+
+.eon-ring-osd-value {
+    font-size: 9px;
+    font-weight: 700;
+    color: #ffffff;
+    font-feature-settings: "tnum";
+    letter-spacing: -0.02em;
+    margin-top: -1px;
 }
 
 .eon-dock-apps {
@@ -38,29 +64,36 @@ button.eon-dock-btn {
     padding: 0;
     border-radius: 999px;
     border: none;
-    background-color: rgba(18, 44, 52, 0.68);
+    background-color: rgba(255, 255, 255, 0.07);
+    background-image: none;
     box-shadow: none;
-    transition: background-color 140ms ease, opacity 140ms ease;
+    transition: background-color 140ms ease, opacity 140ms ease, transform 150ms ease, box-shadow 150ms ease;
+}
+
+button.eon-dock-btn.is-dragging {
+    background-color: @eon_accent_hover;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.65);
+    transform: scale(1.12);
 }
 
 button.eon-dock-btn:hover {
-    background-color: rgba(28, 72, 84, 0.86);
+    background-color: rgba(255, 255, 255, 0.14);
 }
 
 button.eon-dock-btn:active {
-    background-color: rgba(37, 98, 114, 0.92);
+    background-color: rgba(255, 255, 255, 0.20);
 }
 
 button.eon-dock-btn.is-running {
-    background-color: rgba(24, 62, 74, 0.80);
+    background-color: rgba(255, 255, 255, 0.09);
 }
 
 button.eon-dock-btn.is-active {
-    background-color: rgba(34, 88, 102, 0.92);
+    background-color: rgba(255, 255, 255, 0.13);
 }
 
 button.eon-dock-btn.is-minimized {
-    background-color: rgba(18, 40, 48, 0.55);
+    background-color: rgba(255, 255, 255, 0.05);
     opacity: 0.72;
 }
 
@@ -71,7 +104,7 @@ button.eon-dock-btn.is-minimized {
 .eon-dock-divider {
     min-width: 28px;
     min-height: 1px;
-    background-color: rgba(55, 199, 201, 0.25);
+    background-color: #243844;
     margin-bottom: 10px;
 }
 
@@ -80,23 +113,36 @@ button.eon-launcher-btn {
     min-height: 44px;
     padding: 0;
     border-radius: 999px;
-    background-color: rgba(22, 92, 102, 0.82);
-    border: 1.5px solid rgba(55, 199, 201, 0.72);
-    color: #ffffff;
+    background-color: rgba(20, 20, 20, 0.50);
+    background-image: none;
+    border: 1.5px solid rgba(44, 107, 113, 0.70);
     box-shadow: none;
-    -gtk-icon-style: symbolic;
     transition: background-color 140ms ease, border-color 140ms ease;
 }
 
+button.eon-launcher-btn .eon-launcher-bar {
+    min-width: 26px;
+    min-height: 7px;
+    border-radius: 1.5px;
+    background-color: rgba(218, 230, 233, 0.98);
+    transition: background-color 140ms ease;
+}
+
 button.eon-launcher-btn:hover {
-    background-color: rgba(34, 132, 146, 0.95);
-    border-color: #5eead4;
+    background-color: rgba(24, 28, 30, 0.62);
+    border-color: rgba(62, 195, 228, 0.80);
 }
 
 button.eon-launcher-btn:active,
 button.eon-launcher-btn.is-open {
-    background-color: rgba(45, 165, 178, 0.96);
-    border-color: #67e8f9;
+    background-color: rgba(20, 20, 20, 0.50);
+    border-color: rgba(44, 107, 113, 0.85);
+}
+
+button.eon-launcher-btn:hover .eon-launcher-bar,
+button.eon-launcher-btn:active .eon-launcher-bar,
+button.eon-launcher-btn.is-open .eon-launcher-bar {
+    background-color: #3ec3e4;
 }
 
 button.eon-power-sub-btn {
@@ -104,16 +150,16 @@ button.eon-power-sub-btn {
     min-height: 34px;
     padding: 0;
     border-radius: 999px;
-    background-color: rgba(44, 52, 56, 0.85);
-    border: 1px solid rgba(148, 163, 184, 0.25);
+    background-color: rgba(255, 255, 255, 0.08);
+    background-image: none;
+    border: none;
     color: #e2e8f0;
     box-shadow: none;
     -gtk-icon-style: symbolic;
-    transition: background-color 140ms ease, border-color 140ms ease;
+    transition: background-color 140ms ease, color 140ms ease;
 }
 
 button.eon-power-sub-btn:hover {
-    background-color: rgba(55, 132, 142, 0.90);
-    border-color: rgba(94, 234, 212, 0.55);
+    background-color: @eon_accent_hover;
     color: #ffffff;
 }

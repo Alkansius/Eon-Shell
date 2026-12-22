@@ -10,6 +10,7 @@ VM_RAM="${EON_VM_RAM:-4096}"
 VM_CPUS="${EON_VM_CPUS:-4}"
 SSH_PORT="${EON_VM_SSH_PORT:-2222}"
 SHARE_DIR="${VM_DIR}/share"
+EONOS_EON_DE_ISO="${ROOT_DIR}/../EONos/out/eon-os-eon-de.iso"
 EONOS_ISO="${ROOT_DIR}/../EONos/out/eon-os.iso"
 ALPINE_ISO="${VM_DIR}/alpine-standard-3.25.0-x86_64.iso"
 ALPINE_ISO_URL="https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-standard-3.25.0-x86_64.iso"
@@ -127,7 +128,9 @@ cmd_boot_iso() {
         fi
         iso="${ALPINE_ISO}"
     elif [ -z "${iso}" ]; then
-        if [ -f "${EONOS_ISO}" ]; then
+        if [ -f "${EONOS_EON_DE_ISO}" ]; then
+            iso="${EONOS_EON_DE_ISO}"
+        elif [ -f "${EONOS_ISO}" ]; then
             iso="${EONOS_ISO}"
         elif [ -f "${ALPINE_ISO}" ]; then
             iso="${ALPINE_ISO}"

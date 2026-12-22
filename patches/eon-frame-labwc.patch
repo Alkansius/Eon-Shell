@@ -1,5 +1,5 @@
 diff --git a/include/ssd-internal.h b/include/ssd-internal.h
-index 600b907..76c326e 100644
+index 600b907..3c6afc7 100644
 --- a/include/ssd-internal.h
 +++ b/include/ssd-internal.h
 @@ -79,6 +79,7 @@ struct ssd {
@@ -10,6 +10,125 @@ index 600b907..76c326e 100644
  
  		struct wlr_box geometry;
  		struct ssd_state_title {
+@@ -137,6 +138,7 @@ struct ssd {
+ 
+ struct ssd_button {
+ 	struct wlr_scene_node *node;
++	struct wlr_scene_rect *hitbox;
+ 	enum lab_node_type type;
+ 
+ 	/*
+@@ -156,6 +158,9 @@ struct ssd_button {
+ 
+ 	struct scaled_icon_buffer *window_icon;
+ 
++	/* EON-DE: 3-second hold timer keeping corner buttons visible after hover */
++	struct wl_event_source *hide_timer;
++
+ 	struct wl_list link; /* ssd_titlebar_subtree.buttons_{left,right} */
+ };
+ 
+diff --git a/include/ssd.h b/include/ssd.h
+index 9c61747..2b0a70a 100644
+--- a/include/ssd.h
++++ b/include/ssd.h
+@@ -43,6 +43,8 @@ struct border ssd_get_margin(const struct ssd *ssd);
+ int ssd_get_corner_width(void);
+ void ssd_update_margin(struct ssd *ssd);
+ void ssd_set_active(struct ssd *ssd, bool active);
++void ssd_set_opacity(struct ssd *ssd, float opacity);
++void ssd_set_enabled(struct ssd *ssd, bool enabled);
+ void ssd_update_title(struct ssd *ssd);
+ void ssd_update_geometry(struct ssd *ssd);
+ void ssd_destroy(struct ssd *ssd);
+diff --git a/include/view.h b/include/view.h
+index 3dabf3b..47fb399 100644
+--- a/include/view.h
++++ b/include/view.h
+@@ -173,6 +173,18 @@ struct view {
+ 	struct wlr_surface *surface;
+ 	struct wlr_scene_tree *scene_tree;
+ 	struct wlr_scene_tree *content_tree; /* may be NULL for unmapped view */
++	struct wlr_scene_buffer *ambience_blur; /* EON-DE Sailfish Ambience blur backdrop */
++	struct {
++		bool active;
++		struct wl_event_source *timer;
++		uint64_t start_ms;
++		float progress;
++		float scale_x;
++		float scale_y;
++		float alpha;
++		struct wlr_scene_rect *crt_halo;
++		struct wlr_scene_rect *crt_line;
++	} open_anim;
+ 
+ 	/* These are never NULL and an empty string is set instead. */
+ 	char *title;
+@@ -631,6 +643,12 @@ void view_adjust_size(struct view *view, int *w, int *h);
+ void view_evacuate_region(struct view *view);
+ void view_on_output_destroy(struct view *view);
+ void view_update_visibility(struct view *view);
++void view_update_opacity(struct view *view);
++void view_update_ambience_blur(struct view *view);
++void view_reload_ambience_blur(void);
++void view_start_open_anim(struct view *view);
++void view_stop_open_anim(struct view *view);
++void view_start_close_anim(struct view *view);
+ 
+ void view_init(struct view *view);
+ void view_destroy(struct view *view);
+diff --git a/src/decorations/xdg-deco.c b/src/decorations/xdg-deco.c
+index e195e02..5aa7dad 100644
+--- a/src/decorations/xdg-deco.c
++++ b/src/decorations/xdg-deco.c
+@@ -5,6 +5,7 @@
+ #include "decorations.h"
+ #include "labwc.h"
+ #include "view.h"
++#include "window-rules.h"
+ 
+ struct xdg_deco {
+ 	struct wlr_xdg_toplevel_decoration_v1 *wlr_xdg_decoration;
+@@ -66,6 +67,18 @@ xdg_deco_request_mode(struct wl_listener *listener, void *data)
+ 			"requested: %u", client_mode);
+ 	}
+ 
++	/* Honor explicit serverDecoration window-rules (EON-DE unified frame) */
++	switch (window_rules_get_property(xdg_deco->view, "serverDecoration")) {
++	case LAB_PROP_TRUE:
++		client_mode = WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
++		break;
++	case LAB_PROP_FALSE:
++		client_mode = WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
++		break;
++	default:
++		break;
++	}
++
+ 	/*
+ 	 * We may get multiple request_mode calls in an uninitialized state.
+ 	 * Just update the last requested mode and only add the commit
+diff --git a/src/desktop.c b/src/desktop.c
+index ba0946a..8cae5eb 100644
+--- a/src/desktop.c
++++ b/src/desktop.c
+@@ -402,6 +402,16 @@ get_cursor_context(void)
+ 				ret.type = LAB_NODE_CYCLE_OSD_ITEM;
+ 				return ret;
+ 			case LAB_NODE_BUTTON_FIRST...LAB_NODE_BUTTON_LAST:
++				/*
++				 * EON-DE: titlebar buttons always take priority over
++				 * outer border/corner resize zones so floating hidden
++				 * close/minimize corner buttons are never hijacked by resize.
++				 */
++				ret.node = node;
++				ret.view = desc->view;
++				assert(ret.view);
++				ret.type = desc->type;
++				return ret;
+ 			case LAB_NODE_SSD_ROOT:
+ 			case LAB_NODE_TITLE:
+ 			case LAB_NODE_TITLEBAR:
 diff --git a/src/input/cursor.c b/src/input/cursor.c
 index 34fb4c5..69bd833 100644
 --- a/src/input/cursor.c
@@ -108,92 +227,214 @@ index 34fb4c5..69bd833 100644
  }
  
  static void
-diff --git a/src/input/gestures.c b/src/input/gestures.c
-index 6b488ed..002d8cc 100644
---- a/src/input/gestures.c
-+++ b/src/input/gestures.c
-@@ -1,10 +1,23 @@
- // SPDX-License-Identifier: GPL-2.0-only
- #include "input/gestures.h"
-+#include <math.h>
- #include <wlr/types/wlr_cursor.h>
- #include <wlr/types/wlr_pointer_gestures_v1.h>
- #include "common/macros.h"
- #include "labwc.h"
- #include "idle.h"
-+#include "workspaces.h"
-+
+diff --git a/src/input/keyboard.c b/src/input/keyboard.c
+index ad0bdfe..03e02f2 100644
+--- a/src/input/keyboard.c
++++ b/src/input/keyboard.c
+@@ -2,7 +2,14 @@
+ #define _POSIX_C_SOURCE 200809L
+ #include "input/keyboard.h"
+ #include <assert.h>
++#include <ctype.h>
++#include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
+ #include <wlr/config.h>
+ #include <wlr/interfaces/wlr_keyboard.h>
+ #include <wlr/types/wlr_keyboard_group.h>
+@@ -139,6 +146,138 @@ broadcast_modifiers_to_unfocused_clients(struct wlr_seat *wlr_seat,
+ 	}
+ }
+ 
 +/*
-+ * EON-DE: native 3-finger vertical touchpad swipe to switch vertical workspaces
-+ * (Ubuntu 20.04 natural direction: swipe up -> next/lower workspace, down -> upper).
++ * EON-DE: publish active XKB keyboard layout to $XDG_RUNTIME_DIR/eon-layout.state
++ * and push an instant non-blocking IPC update ("layout:En" / "layout:Uk" / ...)
++ * to eon-dock.sock whenever the active layout group changes.
 + */
-+static struct {
-+	uint32_t fingers;
-+	double dx;
-+	double dy;
-+	bool switched;
-+} eon_swipe;
- 
- static void
- handle_pinch_begin(struct wl_listener *listener, void *data)
-@@ -55,6 +68,14 @@ handle_swipe_begin(struct wl_listener *listener, void *data)
- 	idle_manager_notify_activity(seat->wlr_seat);
- 	cursor_set_visible(seat, /* visible */ true);
- 
-+	eon_swipe.fingers = event->fingers;
-+	eon_swipe.dx = 0.0;
-+	eon_swipe.dy = 0.0;
-+	eon_swipe.switched = false;
-+	if (event->fingers == 3) {
++static void
++eon_format_layout_code(const char *raw, char out[8])
++{
++	if (!raw || !*raw) {
++		snprintf(out, 8, "En");
 +		return;
 +	}
++	if (!strcasecmp(raw, "us") || !strcasecmp(raw, "gb")
++			|| !strcasecmp(raw, "en") || !strncasecmp(raw, "english", 7)) {
++		snprintf(out, 8, "En");
++		return;
++	}
++	if (!strcasecmp(raw, "ua") || !strncasecmp(raw, "ukrainian", 9)) {
++		snprintf(out, 8, "Uk");
++		return;
++	}
++	if (!strcasecmp(raw, "pl") || !strncasecmp(raw, "polish", 6)) {
++		snprintf(out, 8, "Pl");
++		return;
++	}
++	if (!strcasecmp(raw, "de") || !strncasecmp(raw, "german", 6)) {
++		snprintf(out, 8, "De");
++		return;
++	}
++	if (!strcasecmp(raw, "fr") || !strncasecmp(raw, "french", 6)) {
++		snprintf(out, 8, "Fr");
++		return;
++	}
++	if (!strcasecmp(raw, "es") || !strncasecmp(raw, "spanish", 7)) {
++		snprintf(out, 8, "Es");
++		return;
++	}
++	if (!strcasecmp(raw, "it") || !strncasecmp(raw, "italian", 7)) {
++		snprintf(out, 8, "It");
++		return;
++	}
++	char c0 = (char)toupper((unsigned char)raw[0]);
++	char c1 = raw[1] ? (char)tolower((unsigned char)raw[1]) : '\0';
++	out[0] = c0;
++	out[1] = c1;
++	out[2] = '\0';
++}
 +
- 	wlr_pointer_gestures_v1_send_swipe_begin(seat->pointer_gestures,
- 		seat->wlr_seat, event->time_msec, event->fingers);
- }
-@@ -68,6 +89,23 @@ handle_swipe_update(struct wl_listener *listener, void *data)
- 	idle_manager_notify_activity(seat->wlr_seat);
- 	cursor_set_visible(seat, /* visible */ true);
- 
-+	if (eon_swipe.fingers == 3) {
-+		eon_swipe.dx += event->dx;
-+		eon_swipe.dy += event->dy;
-+		if (!eon_swipe.switched
-+				&& fabs(eon_swipe.dy) >= 60.0
-+				&& fabs(eon_swipe.dy) > fabs(eon_swipe.dx) * 1.2) {
-+			const char *dir = (eon_swipe.dy < 0.0) ? "right" : "left";
-+			struct workspace *target = workspaces_find(
-+				server.workspaces.current, dir, /* wrap */ false);
-+			if (target && target != server.workspaces.current) {
-+				workspaces_switch_to(target, /* update_focus */ true);
++static void
++eon_publish_keyboard_layout(struct wlr_keyboard *kb, bool force)
++{
++	static char last_code[8] = "";
++	if (!kb || !kb->keymap) {
++		return;
++	}
++	xkb_layout_index_t group = kb->modifiers.group;
++	xkb_layout_index_t num = xkb_keymap_num_layouts(kb->keymap);
++	if (num > 0 && group >= num) {
++		group = group % num;
++	}
++
++	char code[8] = "En";
++	bool resolved = false;
++	const char *env = getenv("XKB_DEFAULT_LAYOUT");
++	if (env && *env) {
++		const char *p = env;
++		xkb_layout_index_t idx = 0;
++		while (*p) {
++			const char *comma = strchr(p, ',');
++			size_t len = comma ? (size_t)(comma - p) : strlen(p);
++			if (idx == group && len > 0 && len < 32) {
++				char tok[32];
++				memcpy(tok, p, len);
++				tok[len] = '\0';
++				eon_format_layout_code(tok, code);
++				resolved = true;
++				break;
 +			}
-+			eon_swipe.switched = true;
++			if (!comma) {
++				break;
++			}
++			p = comma + 1;
++			idx++;
 +		}
-+		return;
++	}
++	if (!resolved) {
++		const char *name = xkb_keymap_layout_get_name(kb->keymap, group);
++		eon_format_layout_code(name, code);
 +	}
 +
- 	wlr_pointer_gestures_v1_send_swipe_update(seat->pointer_gestures,
- 		seat->wlr_seat, event->time_msec, event->dx, event->dy);
- }
-@@ -81,6 +119,13 @@ handle_swipe_end(struct wl_listener *listener, void *data)
- 	idle_manager_notify_activity(seat->wlr_seat);
- 	cursor_set_visible(seat, /* visible */ true);
++	if (!force && strcmp(last_code, code) == 0) {
++		return;
++	}
++	snprintf(last_code, sizeof(last_code), "%s", code);
++
++	const char *runtime = getenv("XDG_RUNTIME_DIR");
++	if (!runtime || !*runtime) {
++		return;
++	}
++	char tmp_path[512];
++	char dst_path[512];
++	if (snprintf(tmp_path, sizeof(tmp_path), "%s/eon-layout.state.tmp", runtime)
++			< (int)sizeof(tmp_path)
++			&& snprintf(dst_path, sizeof(dst_path), "%s/eon-layout.state", runtime)
++			< (int)sizeof(dst_path)) {
++		FILE *f = fopen(tmp_path, "w");
++		if (f) {
++			fprintf(f, "%s\n", code);
++			fclose(f);
++			rename(tmp_path, dst_path);
++		}
++	}
++
++	/* Instant non-blocking IPC push to eon-dock.sock */
++	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++	if (fd >= 0) {
++		struct sockaddr_un addr = { 0 };
++		addr.sun_family = AF_UNIX;
++		if (snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/eon-dock.sock", runtime)
++				< (int)sizeof(addr.sun_path)) {
++			if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
++				char msg[32];
++				int n = snprintf(msg, sizeof(msg), "layout:%s", code);
++				if (n > 0) {
++					(void)send(fd, msg, (size_t)n, MSG_NOSIGNAL);
++				}
++			}
++		}
++		close(fd);
++	}
++}
++
+ static void
+ handle_modifiers(struct wl_listener *listener, void *data)
+ {
+@@ -147,6 +286,7 @@ handle_modifiers(struct wl_listener *listener, void *data)
+ 	struct wlr_keyboard *wlr_keyboard = keyboard->wlr_keyboard;
  
-+	if (eon_swipe.fingers == 3) {
-+		eon_swipe.fingers = 0;
-+		eon_swipe.switched = false;
-+		return;
-+	}
-+	eon_swipe.fingers = 0;
-+
- 	wlr_pointer_gestures_v1_send_swipe_end(seat->pointer_gestures,
- 		seat->wlr_seat, event->time_msec, event->cancelled);
- }
+ 	key_state_indicator_update(seat);
++	eon_publish_keyboard_layout(wlr_keyboard, false);
+ 
+ 	if (server.input_mode == LAB_INPUT_STATE_MOVE) {
+ 		/* Any change to the modifier state re-enable region snap */
+@@ -795,6 +935,7 @@ set_layout(struct wlr_keyboard *kb)
+ 			wlr_keyboard_set_keymap(kb, keymap);
+ 			reset_window_keyboard_layout_groups();
+ 		}
++		eon_publish_keyboard_layout(kb, true);
+ 		xkb_keymap_unref(keymap);
+ 	} else {
+ 		wlr_log(WLR_ERROR, "failed to create xkb keymap for layout '%s'",
+diff --git a/src/server.c b/src/server.c
+index 792cbaa..569c340 100644
+--- a/src/server.c
++++ b/src/server.c
+@@ -113,6 +113,7 @@ reload_config_and_theme(void)
+ 	wl_list_for_each(view, &server.views, link) {
+ 		view_reload_ssd(view);
+ 	}
++	view_reload_ambience_blur();
+ 
+ 	cycle_finish(/*switch_focus*/ false);
+ 	menu_reconfigure();
 diff --git a/src/ssd/ssd-button.c b/src/ssd/ssd-button.c
-index 7342dfa..54a6f7e 100644
+index 7342dfa..a31151f 100644
 --- a/src/ssd/ssd-button.c
 +++ b/src/ssd/ssd-button.c
-@@ -63,11 +63,27 @@ attach_ssd_button(struct wl_list *button_parts, enum lab_node_type type,
+@@ -6,6 +6,7 @@
+ #include "common/list.h"
+ #include "common/mem.h"
+ #include "common/scene-helpers.h"
++#include "labwc.h"
+ #include "node.h"
+ #include "scaled-buffer/scaled-icon-buffer.h"
+ #include "scaled-buffer/scaled-img-buffer.h"
+@@ -32,7 +33,7 @@ attach_ssd_button(struct wl_list *button_parts, enum lab_node_type type,
+ 
+ 	/* Hitbox */
+ 	float invisible[4] = { 0, 0, 0, 0 };
+-	lab_wlr_scene_rect_create(root, rc.theme->window_button_width,
++	button->hitbox = lab_wlr_scene_rect_create(root, rc.theme->window_button_width,
+ 		rc.theme->window_button_height, invisible);
+ 
+ 	/* Icons */
+@@ -63,17 +64,40 @@ attach_ssd_button(struct wl_list *button_parts, enum lab_node_type type,
  			if (!imgs[state_set]) {
  				continue;
  			}
@@ -201,14 +442,15 @@ index 7342dfa..54a6f7e 100644
 +			int img_h = button_height;
 +			int img_x = 0;
 +			/*
-+			 * EON-DE: for maximized corner glow states (toggled iconify/close),
-+			 * render a wide 56px radial glow inside the exact titlebar height.
++			 * EON-DE: maximized/tiled windows (LAB_BS_TOGGLED) render a 36x36
++			 * corner quarter-circle overlaying the window corner, while floating
++			 * windows keep the 28x28 round floating corner circles.
 +			 */
 +			if ((state_set & LAB_BS_TOGGLED)
 +					&& (type == LAB_NODE_BUTTON_CLOSE
 +						|| type == LAB_NODE_BUTTON_ICONIFY)) {
-+				img_w = 56;
-+				img_h = rc.theme->titlebar_height;
++				img_w = 36;
++				img_h = 36;
 +				if (type == LAB_NODE_BUTTON_CLOSE) {
 +					img_x = button_width - img_w;
 +				}
@@ -223,11 +465,40 @@ index 7342dfa..54a6f7e 100644
  			wlr_scene_node_set_enabled(icon_node, false);
  			button->img_buffers[state_set] = img_buffer;
  		}
+-		/* Initially show non-hover, non-toggled, unrounded variant */
+-		wlr_scene_node_set_enabled(
+-			&button->img_buffers[LAB_BS_DEFAULT]->scene_buffer->node, true);
++		/*
++		 * EON-DE: keep hover-only corner buttons (close/iconify) completely
++		 * disabled until hovered so transparent 36x36 image buffers never
++		 * intercept clicks on app UI buttons near the window corner.
++		 */
++		if (type != LAB_NODE_BUTTON_CLOSE && type != LAB_NODE_BUTTON_ICONIFY) {
++			wlr_scene_node_set_enabled(
++				&button->img_buffers[LAB_BS_DEFAULT]->scene_buffer->node, true);
++		}
+ 	}
+ 
+ 	return button;
+@@ -82,6 +106,13 @@ attach_ssd_button(struct wl_list *button_parts, enum lab_node_type type,
+ /* called from node descriptor destroy */
+ void ssd_button_free(struct ssd_button *button)
+ {
++	if (button->hide_timer) {
++		wl_event_source_remove(button->hide_timer);
++		button->hide_timer = NULL;
++	}
++	if (server.hovered_button == button) {
++		server.hovered_button = NULL;
++	}
+ 	wl_list_remove(&button->link);
+ 	free(button);
+ }
 diff --git a/src/ssd/ssd-titlebar.c b/src/ssd/ssd-titlebar.c
-index d1a0881..6827df1 100644
+index d1a0881..f8a2663 100644
 --- a/src/ssd/ssd-titlebar.c
 +++ b/src/ssd/ssd-titlebar.c
-@@ -23,6 +23,50 @@ static void set_squared_corners(struct ssd *ssd, bool enable);
+@@ -23,6 +23,85 @@ static void set_squared_corners(struct ssd *ssd, bool enable);
  static void set_alt_button_icon(struct ssd *ssd, enum lab_node_type type, bool enable);
  static void update_visible_buttons(struct ssd *ssd);
  
@@ -237,19 +508,54 @@ index d1a0881..6827df1 100644
 + * the top corner of the frame so it floats above the window edge on hover.
 + */
 +static void
++update_eon_button_hitbox(struct ssd_button *button)
++{
++	if (!button || !button->hitbox
++			|| (button->type != LAB_NODE_BUTTON_CLOSE
++				&& button->type != LAB_NODE_BUTTON_ICONIFY)) {
++		return;
++	}
++	int bw = rc.theme->window_button_width;
++	bool revealed = (button->state_set & LAB_BS_HOVERED) != 0;
++	bool is_quarter = (button->state_set & LAB_BS_TOGGLED) != 0;
++
++	if (is_quarter) {
++		/*
++		 * Maximized/tiled: exact 4x4px hot-corner pixel trigger when idle so app
++		 * UI buttons near the top corners are NEVER blocked; expands to full 36x36
++		 * quarter-circle click zone once triggered.
++		 */
++		int hw = revealed ? 36 : 4;
++		int hh = revealed ? 36 : 4;
++		int hx = button->type == LAB_NODE_BUTTON_CLOSE ? bw - hw : 0;
++		wlr_scene_node_set_position(&button->hitbox->node, hx, 0);
++		wlr_scene_rect_set_size(button->hitbox, hw, hh);
++	} else {
++		/* Floating: tight 10x10px trigger on exact outer corner -> 32x32 circle when revealed */
++		if (revealed) {
++			wlr_scene_node_set_position(&button->hitbox->node, -2, -2);
++			wlr_scene_rect_set_size(button->hitbox, bw + 4, bw + 4);
++		} else {
++			int hx = button->type == LAB_NODE_BUTTON_CLOSE ? 11 : 7;
++			wlr_scene_node_set_position(&button->hitbox->node, hx, 7);
++			wlr_scene_rect_set_size(button->hitbox, 10, 10);
++		}
++	}
++}
++
++static void
 +position_left_button(struct ssd_button *button,
 +		int default_x, int default_y, bool floating_corner)
 +{
-+	struct theme *theme = rc.theme;
 +	if (button->type == LAB_NODE_BUTTON_ICONIFY && rc.nr_title_buttons_left == 1) {
 +		if (floating_corner) {
-+			int cx = -theme->window_button_width / 2 + 2;
-+			int cy = theme->titlebar_height - theme->window_button_height;
-+			wlr_scene_node_set_position(button->node, cx, cy);
++			/* 28x28 round circle straddling exact top-left (0, 0) corner */
++			wlr_scene_node_set_position(button->node, -12, -12);
 +		} else {
-+			/* Maximized/squared: flush with the exact top-left corner for glow */
++			/* Maximized/tiled: 36x36 quarter-circle flush with exact top-left (0, 0) */
 +			wlr_scene_node_set_position(button->node, 0, 0);
 +		}
++		update_eon_button_hitbox(button);
 +		return;
 +	}
 +	wlr_scene_node_set_position(button->node, default_x, default_y);
@@ -262,14 +568,14 @@ index d1a0881..6827df1 100644
 +	struct theme *theme = rc.theme;
 +	if (button->type == LAB_NODE_BUTTON_CLOSE && rc.nr_title_buttons_right == 1) {
 +		if (floating_corner) {
-+			int cx = width - theme->window_button_width / 2 - 2;
-+			int cy = theme->titlebar_height - theme->window_button_height;
-+			wlr_scene_node_set_position(button->node, cx, cy);
++			/* 28x28 round circle straddling exact top-right (width, 0) corner */
++			wlr_scene_node_set_position(button->node, width - 16, -12);
 +		} else {
-+			/* Maximized/squared: flush with the exact top-right corner for glow */
++			/* Maximized/tiled: 36x36 quarter-circle flush with exact top-right (width, 0) */
 +			wlr_scene_node_set_position(button->node,
 +				width - theme->window_button_width, 0);
 +		}
++		update_eon_button_hitbox(button);
 +		return;
 +	}
 +	wlr_scene_node_set_position(button->node, default_x, default_y);
@@ -278,7 +584,57 @@ index d1a0881..6827df1 100644
  void
  ssd_titlebar_create(struct ssd *ssd)
  {
-@@ -115,13 +159,22 @@ ssd_titlebar_create(struct ssd *ssd)
+@@ -31,7 +110,13 @@ ssd_titlebar_create(struct ssd *ssd)
+ 	int width = view->current.width;
+ 	int corner_width = ssd_get_corner_width();
+ 
+-	ssd->titlebar.tree = lab_wlr_scene_tree_create(ssd->tree);
++	/*
++	 * EON-DE: attach titlebar directly to view->scene_tree (above view->content_tree)
++	 * so maximized/tiled 36x36 corner quarter-circle buttons overlay window content
++	 * without ever being clipped underneath the application surface.
++	 */
++	ssd->titlebar.tree = lab_wlr_scene_tree_create(view->scene_tree);
++	wlr_scene_node_raise_to_top(&ssd->titlebar.tree->node);
+ 	node_descriptor_create(&ssd->titlebar.tree->node,
+ 		LAB_NODE_TITLEBAR, view, /*data*/ NULL);
+ 
+@@ -41,7 +126,8 @@ ssd_titlebar_create(struct ssd *ssd)
+ 		subtree->tree = lab_wlr_scene_tree_create(ssd->titlebar.tree);
+ 		struct wlr_scene_tree *parent = subtree->tree;
+ 		wlr_scene_node_set_enabled(&parent->node, active);
+-		wlr_scene_node_set_position(&parent->node, 0, -theme->titlebar_height);
++		/* EON-DE: anchor at (0, 0) flush with window top edge — zero titlebar strip! */
++		wlr_scene_node_set_position(&parent->node, 0, 0);
+ 
+ 		struct wlr_buffer *titlebar_fill =
+ 			&theme->window[active].titlebar_fill->base;
+@@ -63,20 +149,24 @@ ssd_titlebar_create(struct ssd *ssd)
+ 				subtree->bar, WLR_SCALE_FILTER_NEAREST);
+ 		}
+ 		wlr_scene_node_set_position(&subtree->bar->node, corner_width, 0);
++		wlr_scene_node_set_enabled(&subtree->bar->node, false);
+ 
+ 		subtree->corner_left = lab_wlr_scene_buffer_create(parent, corner_top_left);
+ 		wlr_scene_node_set_position(&subtree->corner_left->node,
+ 			-rc.theme->border_width, -rc.theme->border_width);
++		wlr_scene_node_set_enabled(&subtree->corner_left->node, false);
+ 
+ 		subtree->corner_right = lab_wlr_scene_buffer_create(parent, corner_top_right);
+ 		wlr_scene_node_set_position(&subtree->corner_right->node,
+ 			width - corner_width, -rc.theme->border_width);
++		wlr_scene_node_set_enabled(&subtree->corner_right->node, false);
+ 
+ 		/* Title */
+ 		subtree->title = scaled_font_buffer_create_for_titlebar(
+ 			subtree->tree, theme->titlebar_height,
+ 			theme->window[active].titlebar_pattern);
+ 		assert(subtree->title);
++		wlr_scene_node_set_enabled(&subtree->title->scene_buffer->node, false);
+ 		node_descriptor_create(&subtree->title->scene_buffer->node,
+ 			LAB_NODE_TITLE, view, /*data*/ NULL);
+ 
+@@ -115,13 +205,22 @@ ssd_titlebar_create(struct ssd *ssd)
  
  	bool maximized = view->maximized == VIEW_AXIS_BOTH;
  	bool squared = ssd_should_be_squared(ssd);
@@ -301,7 +657,53 @@ index d1a0881..6827df1 100644
  	set_squared_corners(ssd, maximized || squared);
  
  	if (view->shaded) {
-@@ -178,13 +231,34 @@ set_squared_corners(struct ssd *ssd, bool enable)
+@@ -142,7 +241,11 @@ update_button_state(struct ssd_button *button, enum lab_button_state state,
+ 	} else {
+ 		button->state_set &= ~state;
+ 	}
+-	/* Switch the displayed icon buffer to the new one */
++	bool is_eon_hover_only = button->type == LAB_NODE_BUTTON_CLOSE
++		|| button->type == LAB_NODE_BUTTON_ICONIFY;
++	bool show_img = !is_eon_hover_only || ((button->state_set & LAB_BS_HOVERED) != 0);
++
++	/* Switch the displayed icon buffer to the new one (disabled when idle for EON corner buttons) */
+ 	for (uint8_t state_set = LAB_BS_DEFAULT;
+ 			state_set <= LAB_BS_ALL; state_set++) {
+ 		struct scaled_img_buffer *buffer = button->img_buffers[state_set];
+@@ -150,8 +253,9 @@ update_button_state(struct ssd_button *button, enum lab_button_state state,
+ 			continue;
+ 		}
+ 		wlr_scene_node_set_enabled(&buffer->scene_buffer->node,
+-			state_set == button->state_set);
++			show_img && state_set == button->state_set);
+ 	}
++	update_eon_button_hitbox(button);
+ }
+ 
+ static void
+@@ -159,32 +263,46 @@ set_squared_corners(struct ssd *ssd, bool enable)
+ {
+ 	struct view *view = ssd->view;
+ 	int width = view->current.width;
+-	int corner_width = ssd_get_corner_width();
+ 	struct theme *theme = rc.theme;
+ 
+-	int x = enable ? 0 : corner_width;
+-
+ 	enum ssd_active_state active;
+ 	FOR_EACH_ACTIVE_STATE(active) {
+ 		struct ssd_titlebar_subtree *subtree = &ssd->titlebar.subtrees[active];
+ 
+-		wlr_scene_node_set_position(&subtree->bar->node, x, 0);
+-		wlr_scene_buffer_set_dest_size(subtree->bar,
+-			MAX(width - 2 * x, 0), theme->titlebar_height);
+-
+-		wlr_scene_node_set_enabled(&subtree->corner_left->node, !enable);
+-
+-		wlr_scene_node_set_enabled(&subtree->corner_right->node, !enable);
++		wlr_scene_node_set_enabled(&subtree->bar->node, false);
++		wlr_scene_node_set_enabled(&subtree->corner_left->node, false);
++		wlr_scene_node_set_enabled(&subtree->corner_right->node, false);
  
  		/* (Un)round the corner buttons */
  		struct ssd_button *button;
@@ -340,7 +742,7 @@ index d1a0881..6827df1 100644
  		}
  	}
  }
-@@ -277,15 +351,21 @@ ssd_titlebar_update(struct ssd *ssd)
+@@ -277,15 +395,21 @@ ssd_titlebar_update(struct ssd *ssd)
  
  	bool maximized = view->maximized == VIEW_AXIS_BOTH;
  	bool squared = ssd_should_be_squared(ssd);
@@ -363,7 +765,7 @@ index d1a0881..6827df1 100644
  	}
  
  	if (ssd->state.was_shaded != view->shaded) {
-@@ -316,10 +396,11 @@ ssd_titlebar_update(struct ssd *ssd)
+@@ -316,10 +440,11 @@ ssd_titlebar_update(struct ssd *ssd)
  		wlr_scene_buffer_set_dest_size(subtree->bar,
  			MAX(width - bg_offset * 2, 0), theme->titlebar_height);
  
@@ -376,7 +778,7 @@ index d1a0881..6827df1 100644
  			x += theme->window_button_width + theme->window_button_spacing;
  		}
  
-@@ -330,7 +411,7 @@ ssd_titlebar_update(struct ssd *ssd)
+@@ -330,11 +455,12 @@ ssd_titlebar_update(struct ssd *ssd)
  		x = width - theme->window_titlebar_padding_width + theme->window_button_spacing;
  		wl_list_for_each(button, &subtree->buttons_right, link) {
  			x -= theme->window_button_width + theme->window_button_spacing;
@@ -385,7 +787,75 @@ index d1a0881..6827df1 100644
  		}
  	}
  
-@@ -515,7 +596,7 @@ ssd_should_be_squared(struct ssd *ssd)
+ 	ssd_update_title(ssd);
++	wlr_scene_node_raise_to_top(&ssd->titlebar.tree->node);
+ }
+ 
+ void
+@@ -486,6 +612,25 @@ ssd_update_title(struct ssd *ssd)
+ 	ssd_update_title_positions(ssd, offset_left, offset_right);
+ }
+ 
++#define EON_BUTTON_HOLD_MS 1200
++
++static bool
++is_eon_hold_button(struct ssd_button *button)
++{
++	return button && (button->type == LAB_NODE_BUTTON_CLOSE
++		|| button->type == LAB_NODE_BUTTON_ICONIFY);
++}
++
++static int
++handle_button_hide_timeout(void *data)
++{
++	struct ssd_button *button = data;
++	if (button && button != server.hovered_button) {
++		update_button_state(button, LAB_BS_HOVERED, false);
++	}
++	return 0;
++}
++
+ void
+ ssd_update_hovered_button(struct wlr_scene_node *node)
+ {
+@@ -499,12 +644,32 @@ ssd_update_hovered_button(struct wlr_scene_node *node)
+ 		}
+ 	}
+ 
+-	/* Disable old hover */
+-	if (server.hovered_button) {
+-		update_button_state(server.hovered_button, LAB_BS_HOVERED, false);
+-	}
++	/* Keep EON corner close/minimize buttons revealed for 3s after hover leaves */
++	struct ssd_button *old = server.hovered_button;
+ 	server.hovered_button = button;
++
++	if (old) {
++		if (is_eon_hold_button(old) && server.wl_event_loop) {
++			if (!old->hide_timer) {
++				old->hide_timer = wl_event_loop_add_timer(
++					server.wl_event_loop,
++					handle_button_hide_timeout, old);
++			}
++			if (old->hide_timer) {
++				wl_event_source_timer_update(old->hide_timer,
++					EON_BUTTON_HOLD_MS);
++			} else {
++				update_button_state(old, LAB_BS_HOVERED, false);
++			}
++		} else {
++			update_button_state(old, LAB_BS_HOVERED, false);
++		}
++	}
++
+ 	if (button) {
++		if (button->hide_timer) {
++			wl_event_source_timer_update(button->hide_timer, 0);
++		}
+ 		update_button_state(button, LAB_BS_HOVERED, true);
+ 	}
+ }
+@@ -515,7 +680,7 @@ ssd_should_be_squared(struct ssd *ssd)
  	struct view *view = ssd->view;
  	int corner_width = ssd_get_corner_width();
  
@@ -396,19 +866,70 @@ index d1a0881..6827df1 100644
  		&& view->maximized != VIEW_AXIS_BOTH;
  }
 diff --git a/src/ssd/ssd.c b/src/ssd/ssd.c
-index e2ab637..6cc1fdc 100644
+index e2ab637..18f71c3 100644
 --- a/src/ssd/ssd.c
 +++ b/src/ssd/ssd.c
-@@ -167,6 +167,8 @@ ssd_create(struct view *view, bool active)
+@@ -42,23 +42,16 @@ ssd_thickness(struct view *view)
+ 	struct theme *theme = rc.theme;
+ 
+ 	if (view->maximized == VIEW_AXIS_BOTH) {
+-		struct border thickness = { 0 };
+-		if (view_titlebar_visible(view)) {
+-			thickness.top += theme->titlebar_height;
+-		}
+-		return thickness;
++		return (struct border){ 0 };
+ 	}
+ 
++	/* EON-DE: zero top titlebar strip — window fills full height; corner buttons overlay content. */
+ 	struct border thickness = {
+-		.top = theme->titlebar_height + theme->border_width,
++		.top = theme->border_width,
+ 		.right = theme->border_width,
+ 		.bottom = theme->border_width,
+ 		.left = theme->border_width,
+ 	};
+-
+-	if (!view_titlebar_visible(view)) {
+-		thickness.top -= theme->titlebar_height;
+-	}
+ 	return thickness;
+ }
+ 
+@@ -99,13 +92,6 @@ ssd_get_resizing_type(const struct ssd *ssd, struct wlr_cursor *cursor)
+ 	struct wlr_box view_box = view->current;
+ 	view_box.height = view_effective_height(view, /* use_pending */ false);
+ 
+-	if (view_titlebar_visible(view)) {
+-		/* If the titlebar is visible, consider it part of the view */
+-		int titlebar_height = rc.theme->titlebar_height;
+-		view_box.y -= titlebar_height;
+-		view_box.height += titlebar_height;
+-	}
+-
+ 	if (wlr_box_contains_point(&view_box, cursor->x, cursor->y)) {
+ 		/* A cursor in bounds of the view is never in an SSD context */
+ 		return LAB_NODE_NONE;
+@@ -156,7 +142,8 @@ ssd_create(struct view *view, bool active)
+ 		LAB_NODE_SSD_ROOT, view, /*data*/ NULL);
+ 
+ 	wlr_scene_node_lower_to_bottom(&ssd->tree->node);
+-	ssd->titlebar.height = rc.theme->titlebar_height;
++	/* EON-DE: zero titlebar strip height; corner buttons float directly over window corners. */
++	ssd->titlebar.height = 0;
+ 	ssd_shadow_create(ssd);
+ 	ssd_extents_create(ssd);
+ 	/*
+@@ -167,6 +154,8 @@ ssd_create(struct view *view, bool active)
  	 */
  	ssd_titlebar_create(ssd);
  	ssd_border_create(ssd);
-+	/* Keep titlebar above borders so a floating corner close button is never clipped. */
++	/* Keep titlebar above view->content_tree so corner quarter-circle buttons overlay window content. */
 +	wlr_scene_node_raise_to_top(&ssd->titlebar.tree->node);
  	if (!view_titlebar_visible(view)) {
  		/* Ensure we keep the old state on Reconfigure or when exiting fullscreen */
  		ssd_set_titlebar(ssd, false);
-@@ -227,6 +229,7 @@ ssd_update_geometry(struct ssd *ssd)
+@@ -227,6 +216,7 @@ ssd_update_geometry(struct ssd *ssd)
  	bool state_changed = ssd->state.was_maximized != maximized
  		|| ssd->state.was_shaded != view->shaded
  		|| ssd->state.was_squared != squared
@@ -416,6 +937,51 @@ index e2ab637..6cc1fdc 100644
  		|| ssd->state.was_omnipresent != view->visible_on_all_workspaces;
  
  	/*
+@@ -257,7 +247,7 @@ ssd_set_titlebar(struct ssd *ssd, bool enabled)
+ 		return;
+ 	}
+ 	wlr_scene_node_set_enabled(&ssd->titlebar.tree->node, enabled);
+-	ssd->titlebar.height = enabled ? rc.theme->titlebar_height : 0;
++	ssd->titlebar.height = 0;
+ 	ssd_border_update(ssd);
+ 	ssd_extents_update(ssd);
+ 	ssd_shadow_update(ssd);
+@@ -305,6 +295,35 @@ ssd_mode_parse(const char *mode)
+ 	}
+ }
+ 
++void
++ssd_set_opacity(struct ssd *ssd, float opacity)
++{
++	if (!ssd || !ssd->titlebar.tree) {
++		return;
++	}
++	enum ssd_active_state active;
++	FOR_EACH_ACTIVE_STATE(active) {
++		struct ssd_titlebar_subtree *sub = &ssd->titlebar.subtrees[active];
++		if (sub->bar && sub->bar->opacity != opacity) {
++			wlr_scene_buffer_set_opacity(sub->bar, opacity);
++		}
++		if (sub->corner_left && sub->corner_left->opacity != opacity) {
++			wlr_scene_buffer_set_opacity(sub->corner_left, opacity);
++		}
++		if (sub->corner_right && sub->corner_right->opacity != opacity) {
++			wlr_scene_buffer_set_opacity(sub->corner_right, opacity);
++		}
++	}
++}
++
++void
++ssd_set_enabled(struct ssd *ssd, bool enabled)
++{
++	if (ssd && ssd->tree) {
++		wlr_scene_node_set_enabled(&ssd->tree->node, enabled);
++	}
++}
++
+ void
+ ssd_set_active(struct ssd *ssd, bool active)
+ {
 diff --git a/src/theme.c b/src/theme.c
 index 6eb123a..17ae1e4 100644
 --- a/src/theme.c
@@ -501,26 +1067,953 @@ index 6eb123a..17ae1e4 100644
  	int h = MAX(font_height(&rc.font_activewindow),
  		font_height(&rc.font_inactivewindow));
  	if (h < theme->window_button_height) {
+diff --git a/src/view-impl-common.c b/src/view-impl-common.c
+index 092ca55..75ed285 100644
+--- a/src/view-impl-common.c
++++ b/src/view-impl-common.c
+@@ -10,6 +10,7 @@ void
+ view_impl_map(struct view *view)
+ {
+ 	view_update_visibility(view);
++	view_update_opacity(view);
+ 
+ 	/* Leave minimized, if minimized before map */
+ 	if (!view->minimized) {
+@@ -19,6 +20,7 @@ view_impl_map(struct view *view)
+ 	if (!view->been_mapped) {
+ 		window_rules_apply(view, LAB_WINDOW_RULE_EVENT_ON_FIRST_MAP);
+ 	}
++	view_start_open_anim(view);
+ 
+ 	/*
+ 	 * Create foreign-toplevel handle, respecting skipTaskbar rules.
+@@ -44,6 +46,8 @@ view_impl_map(struct view *view)
+ void
+ view_impl_unmap(struct view *view)
+ {
++	view_start_close_anim(view);
++	view_stop_open_anim(view);
+ 	view_update_visibility(view);
+ 
+ 	/*
 diff --git a/src/view.c b/src/view.c
-index f24a9b9..8773ad2 100644
+index f24a9b9..33c2246 100644
 --- a/src/view.c
 +++ b/src/view.c
-@@ -1,6 +1,8 @@
+@@ -1,7 +1,16 @@
  // SPDX-License-Identifier: GPL-2.0-only
  #include "view.h"
  #include <assert.h>
++#include <cairo.h>
++#include <drm_fourcc.h>
++#include <glib.h>
++#include <math.h>
 +#include <stdio.h>
 +#include <stdlib.h>
++#include <string.h>
  #include <strings.h>
++#include <sys/stat.h>
++#include <wlr/types/wlr_buffer.h>
  #include <wlr/types/wlr_cursor.h>
  #include <wlr/types/wlr_keyboard_group.h>
-@@ -1400,6 +1402,55 @@ view_is_floating(struct view *view)
+ #include <wlr/types/wlr_output_layout.h>
+@@ -463,11 +472,855 @@ view_discover_output(struct view *view, struct wlr_box *geometry)
+ 	return false;
+ }
+ 
++static void eon_write_tiled_state(void);
++
++/*
++ * EON-DE: Sailfish OS Ambience-style global window blur.
++ * Shares one deeply Gaussian-blurred wallpaper buffer (pre-computed by eon-surface
++ * at $XDG_RUNTIME_DIR/eon-ambience-blur.png) across every floating & tiled window,
++ * cropping the exact screen-aligned rectangle via wlr_scene_buffer_set_source_box().
++ */
++static struct lab_data_buffer *eon_ambience_buf = NULL;
++static time_t eon_ambience_mtime = 0;
++
++static void
++eon_ensure_ambience_loaded(bool force)
++{
++	const char *runtime = getenv("XDG_RUNTIME_DIR");
++	if (!runtime || !*runtime) {
++		return;
++	}
++	char path[512];
++	if (snprintf(path, sizeof(path), "%s/eon-ambience-blur.png", runtime)
++			>= (int)sizeof(path)) {
++		return;
++	}
++	struct stat st;
++	if (stat(path, &st) != 0) {
++		return;
++	}
++	if (!force && eon_ambience_buf && st.st_mtime == eon_ambience_mtime) {
++		return;
++	}
++	cairo_surface_t *raw = cairo_image_surface_create_from_png(path);
++	if (!raw || cairo_surface_status(raw) != CAIRO_STATUS_SUCCESS) {
++		if (raw) {
++			cairo_surface_destroy(raw);
++		}
++		return;
++	}
++	int w = cairo_image_surface_get_width(raw);
++	int h = cairo_image_surface_get_height(raw);
++	if (w <= 0 || h <= 0) {
++		cairo_surface_destroy(raw);
++		return;
++	}
++	cairo_surface_t *argb = raw;
++	if (cairo_image_surface_get_format(raw) != CAIRO_FORMAT_ARGB32) {
++		argb = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
++		cairo_t *cr = cairo_create(argb);
++		cairo_set_source_surface(cr, raw, 0, 0);
++		cairo_paint(cr);
++		cairo_destroy(cr);
++		cairo_surface_destroy(raw);
++	}
++	struct lab_data_buffer *next = buffer_adopt_cairo_surface(argb);
++	if (!next) {
++		cairo_surface_destroy(argb);
++		return;
++	}
++	if (eon_ambience_buf) {
++		wlr_buffer_drop(&eon_ambience_buf->base);
++	}
++	eon_ambience_buf = next;
++	eon_ambience_mtime = st.st_mtime;
++}
++
++void
++view_update_ambience_blur(struct view *view)
++{
++	if (!view || !view->scene_tree) {
++		return;
++	}
++	eon_ensure_ambience_loaded(false);
++
++	bool enable = eon_ambience_buf
++		&& view->mapped
++		&& !view->minimized
++		&& !view->fullscreen
++		&& view->maximized != VIEW_AXIS_BOTH
++		&& view->output
++		&& view->output->wlr_output
++		&& view->current.width > 0
++		&& view->current.height > 0;
++
++	if (!enable) {
++		if (view->ambience_blur) {
++			wlr_scene_node_set_enabled(&view->ambience_blur->node, false);
++		}
++		return;
++	}
++
++	if (!view->ambience_blur) {
++		view->ambience_blur = wlr_scene_buffer_create(
++			view->scene_tree, &eon_ambience_buf->base);
++		if (!view->ambience_blur) {
++			return;
++		}
++		wlr_scene_buffer_set_filter_mode(
++			view->ambience_blur, WLR_SCALE_FILTER_BILINEAR);
++		wlr_scene_node_lower_to_bottom(&view->ambience_blur->node);
++	} else if (view->ambience_blur->buffer != &eon_ambience_buf->base) {
++		wlr_scene_buffer_set_buffer(
++			view->ambience_blur, &eon_ambience_buf->base);
++	}
++
++	struct wlr_box ob;
++	wlr_output_layout_get_box(server.output_layout, view->output->wlr_output, &ob);
++	if (ob.width <= 0 || ob.height <= 0) {
++		wlr_scene_node_set_enabled(&view->ambience_blur->node, false);
++		return;
++	}
++
++	int tb_h = 0;
++	int eff_h = view_effective_height(view, /* use_pending */ false);
++	if (eff_h <= 0) {
++		eff_h = view->current.height;
++	}
++
++	int full_w = view->current.width;
++	int full_h = eff_h + tb_h;
++	int rel_x = view->current.x - ob.x;
++	int rel_y = view->current.y - tb_h - ob.y;
++
++	/* Clamp visible window region to output bounds to avoid edge stretch */
++	int vis_x0 = MAX(rel_x, 0);
++	int vis_y0 = MAX(rel_y, 0);
++	int vis_x1 = MIN(rel_x + full_w, ob.width);
++	int vis_y1 = MIN(rel_y + full_h, ob.height);
++	int dest_w = vis_x1 - vis_x0;
++	int dest_h = vis_y1 - vis_y0;
++	if (dest_w <= 0 || dest_h <= 0) {
++		wlr_scene_node_set_enabled(&view->ambience_blur->node, false);
++		return;
++	}
++
++	/* Exact ContentFit::Cover projection matching eon-surface wallpaper */
++	double iw = (double)eon_ambience_buf->logical_width;
++	double ih = (double)eon_ambience_buf->logical_height;
++	double ow = (double)ob.width;
++	double oh = (double)ob.height;
++	double scale = fmax(ow / iw, oh / ih);
++	double crop_w = ow / scale;
++	double crop_h = oh / scale;
++	double crop_x = (iw - crop_w) * 0.5;
++	double crop_y = (ih - crop_h) * 0.5;
++
++	struct wlr_fbox fbox = {
++		.x = crop_x + ((double)vis_x0 / ow) * crop_w,
++		.y = crop_y + ((double)vis_y0 / oh) * crop_h,
++		.width = ((double)dest_w / ow) * crop_w,
++		.height = ((double)dest_h / oh) * crop_h,
++	};
++	if (fbox.x < 0.0) {
++		fbox.x = 0.0;
++	}
++	if (fbox.y < 0.0) {
++		fbox.y = 0.0;
++	}
++	if (fbox.x + fbox.width > iw) {
++		fbox.width = fmax(1.0, iw - fbox.x);
++	}
++	if (fbox.y + fbox.height > ih) {
++		fbox.height = fmax(1.0, ih - fbox.y);
++	}
++
++	wlr_scene_node_set_position(&view->ambience_blur->node,
++		vis_x0 - rel_x, -tb_h + (vis_y0 - rel_y));
++	wlr_scene_buffer_set_source_box(view->ambience_blur, &fbox);
++	wlr_scene_buffer_set_dest_size(view->ambience_blur, dest_w, dest_h);
++	wlr_scene_node_lower_to_bottom(&view->ambience_blur->node);
++	wlr_scene_node_set_enabled(&view->ambience_blur->node, true);
++}
++
++void
++view_reload_ambience_blur(void)
++{
++	eon_ensure_ambience_loaded(true);
++	struct view *v;
++	wl_list_for_each(v, &server.views, link) {
++		if (v->ambience_blur && eon_ambience_buf) {
++			wlr_scene_buffer_set_buffer(
++				v->ambience_blur, &eon_ambience_buf->base);
++		}
++		view_update_opacity(v);
++	}
++}
++
++static void
++apply_tree_opacity(struct wlr_scene_tree *tree, float opacity)
++{
++	struct wlr_scene_node *node;
++	wl_list_for_each(node, &tree->children, link) {
++		if (node->type == WLR_SCENE_NODE_BUFFER) {
++			struct wlr_scene_buffer *buf = wlr_scene_buffer_from_node(node);
++			if (buf->opacity != opacity) {
++				wlr_scene_buffer_set_opacity(buf, opacity);
++			}
++		} else if (node->type == WLR_SCENE_NODE_TREE) {
++			apply_tree_opacity(wlr_scene_tree_from_node(node), opacity);
++		}
++	}
++}
++
++/*
++ * EON-DE: Classic CRT TV Turn-On & Turn-Off animations (60 FPS).
++ *   Open  (280 ms): Phase 1 (0..34%) bright horizontal white beam expands 4% -> 100% wide;
++ *                   Phase 2 (34..100%) window unfolds vertically 1.5% -> 100% from the beam
++ *                   while fading in as the white scanline fades out.
++ *   Close (240 ms): Phase 1 (0..62%) window collapses vertically 100% -> 1.5% into a bright
++ *                   horizontal white scanline;
++ *                   Phase 2 (62..100%) horizontal white beam zips inward 100% -> 4 px & vanishes.
++ */
++#define EON_OPEN_ANIM_MS 280
++#define EON_OPEN_ANIM_TICK_MS 16
++#define EON_OPEN_BEAM_SPLIT 0.34f
++
++static uint64_t
++eon_monotonic_ms(void)
++{
++	return (uint64_t)(g_get_monotonic_time() / 1000);
++}
++
++static void
++apply_tree_scale_xy(struct wlr_scene_tree *tree, float sx, float sy, bool restore)
++{
++	struct wlr_scene_node *node;
++	wl_list_for_each(node, &tree->children, link) {
++		if (node->type == WLR_SCENE_NODE_BUFFER) {
++			struct wlr_scene_buffer *buf = wlr_scene_buffer_from_node(node);
++			struct wlr_scene_surface *ss = wlr_scene_surface_try_from_buffer(buf);
++			if (ss && ss->surface) {
++				int nw = ss->surface->current.width;
++				int nh = ss->surface->current.height;
++				if (nw > 0 && nh > 0) {
++					if (restore) {
++						wlr_scene_buffer_set_dest_size(buf, nw, nh);
++					} else {
++						int sw = (int)lroundf((float)nw * sx);
++						int sh = (int)lroundf((float)nh * sy);
++						if (sw < 1) {
++							sw = 1;
++						}
++						if (sh < 1) {
++							sh = 1;
++						}
++						wlr_scene_buffer_set_filter_mode(
++							buf, WLR_SCALE_FILTER_BILINEAR);
++						wlr_scene_buffer_set_dest_size(buf, sw, sh);
++					}
++				}
++			}
++		} else if (node->type == WLR_SCENE_NODE_TREE) {
++			apply_tree_scale_xy(wlr_scene_tree_from_node(node), sx, sy, restore);
++		}
++	}
++}
++
++static float
++view_target_opacity(struct view *view, bool activated)
++{
++	bool opaque = view->fullscreen || view->maximized == VIEW_AXIS_BOTH;
++	bool has_blur = !opaque && view->ambience_blur && view->ambience_blur->node.enabled;
++	return opaque
++		? 1.0f
++		: (has_blur ? (activated ? 0.86f : 0.80f) : (activated ? 0.94f : 0.89f));
++}
++
++static void
++view_apply_open_anim_state(struct view *view)
++{
++	if (!view || !view->scene_tree || !view->open_anim.active) {
++		return;
++	}
++	float t = view->open_anim.progress;
++	int w = view->current.width > 0 ? view->current.width : view->pending.width;
++	int h = view->current.height > 0 ? view->current.height : view->pending.height;
++	int bx = view->current.width > 0 ? view->current.x : view->pending.x;
++	int by = view->current.height > 0 ? view->current.y : view->pending.y;
++	if (w <= 0 || h <= 0) {
++		return;
++	}
++
++	float sx = 1.0f;
++	float sy = 0.015f;
++	float win_alpha = 0.0f;
++	float beam_w_frac = 1.0f;
++	float beam_alpha = 1.0f;
++
++	if (t < EON_OPEN_BEAM_SPLIT) {
++		float p = t / EON_OPEN_BEAM_SPLIT;
++		float inv = 1.0f - p;
++		float ease = 1.0f - inv * inv * inv;
++		beam_w_frac = 0.04f + 0.96f * ease;
++		beam_alpha = 0.45f + 0.55f * ease;
++		sx = beam_w_frac;
++		sy = 0.015f;
++		win_alpha = 0.0f;
++	} else {
++		float p = (t - EON_OPEN_BEAM_SPLIT) / (1.0f - EON_OPEN_BEAM_SPLIT);
++		float inv = 1.0f - p;
++		float ease = 1.0f - inv * inv * inv;
++		sx = 1.0f;
++		sy = 0.015f + 0.985f * ease;
++		win_alpha = p * 1.45f;
++		if (win_alpha > 1.0f) {
++			win_alpha = 1.0f;
++		}
++		beam_w_frac = 1.0f;
++		beam_alpha = (1.0f - p) * (1.0f - p);
++	}
++
++	view->open_anim.scale_x = sx;
++	view->open_anim.scale_y = sy;
++	view->open_anim.alpha = win_alpha;
++
++	int sw = (int)lroundf((float)w * sx);
++	int sh = (int)lroundf((float)h * sy);
++	if (sw < 2) {
++		sw = 2;
++	}
++	if (sh < 2) {
++		sh = 2;
++	}
++	int ox = (w - sw) / 2;
++	int oy = (h - sh) / 2;
++
++	wlr_scene_node_set_position(&view->scene_tree->node, bx + ox, by + oy);
++
++	float base_op = view_target_opacity(view, view == server.active_view);
++	if (view->content_tree) {
++		apply_tree_scale_xy(view->content_tree, sx, sy, false);
++		apply_tree_opacity(view->content_tree, base_op * win_alpha);
++	}
++	if (view->ambience_blur && view->ambience_blur->node.enabled) {
++		wlr_scene_node_set_position(&view->ambience_blur->node, 0, 0);
++		wlr_scene_buffer_set_dest_size(view->ambience_blur, sw, sh);
++		wlr_scene_buffer_set_opacity(view->ambience_blur, win_alpha);
++	}
++
++	/* Glowing white horizontal CRT beam centered inside the unfolding window */
++	int bw = (int)lroundf((float)w * beam_w_frac);
++	if (bw < 6) {
++		bw = 6;
++	}
++	int halo_h = 8;
++	int line_h = 2;
++	int beam_x = (sw - bw) / 2;
++	int halo_y = (sh - halo_h) / 2;
++	int line_y = (sh - line_h) / 2;
++
++	if (view->open_anim.crt_halo) {
++		float hc[4] = {
++			0.65f * beam_alpha * 0.50f,
++			0.95f * beam_alpha * 0.50f,
++			1.00f * beam_alpha * 0.50f,
++			beam_alpha * 0.50f,
++		};
++		wlr_scene_rect_set_size(view->open_anim.crt_halo, bw, halo_h);
++		wlr_scene_rect_set_color(view->open_anim.crt_halo, hc);
++		wlr_scene_node_set_position(&view->open_anim.crt_halo->node, beam_x, halo_y);
++		wlr_scene_node_raise_to_top(&view->open_anim.crt_halo->node);
++		wlr_scene_node_set_enabled(&view->open_anim.crt_halo->node, beam_alpha > 0.01f);
++	}
++	if (view->open_anim.crt_line) {
++		float lc[4] = { beam_alpha, beam_alpha, beam_alpha, beam_alpha };
++		wlr_scene_rect_set_size(view->open_anim.crt_line, bw, line_h);
++		wlr_scene_rect_set_color(view->open_anim.crt_line, lc);
++		wlr_scene_node_set_position(&view->open_anim.crt_line->node, beam_x, line_y);
++		wlr_scene_node_raise_to_top(&view->open_anim.crt_line->node);
++		wlr_scene_node_set_enabled(&view->open_anim.crt_line->node, beam_alpha > 0.01f);
++	}
++
++	/* Hide unscaled SSD borders/shadows until the CRT unfold completes */
++	ssd_set_enabled(view->ssd, false);
++}
++
++void
++view_stop_open_anim(struct view *view)
++{
++	if (!view) {
++		return;
++	}
++	if (view->open_anim.timer) {
++		wl_event_source_remove(view->open_anim.timer);
++		view->open_anim.timer = NULL;
++	}
++	if (view->open_anim.crt_line) {
++		wlr_scene_node_destroy(&view->open_anim.crt_line->node);
++		view->open_anim.crt_line = NULL;
++	}
++	if (view->open_anim.crt_halo) {
++		wlr_scene_node_destroy(&view->open_anim.crt_halo->node);
++		view->open_anim.crt_halo = NULL;
++	}
++	if (!view->open_anim.active) {
++		return;
++	}
++	view->open_anim.active = false;
++	view->open_anim.progress = 1.0f;
++	view->open_anim.scale_x = 1.0f;
++	view->open_anim.scale_y = 1.0f;
++	view->open_anim.alpha = 1.0f;
++
++	if (view->content_tree) {
++		apply_tree_scale_xy(view->content_tree, 1.0f, 1.0f, true);
++	}
++	if (view->scene_tree) {
++		wlr_scene_node_set_position(&view->scene_tree->node,
++			view->current.x, view->current.y);
++	}
++	if (view->ambience_blur) {
++		wlr_scene_buffer_set_opacity(view->ambience_blur, 1.0f);
++	}
++	ssd_set_enabled(view->ssd, true);
++	view_update_opacity(view);
++}
++
++static int
++eon_open_anim_tick(void *data)
++{
++	struct view *view = data;
++	if (!view || !view->open_anim.active || !view->mapped) {
++		view_stop_open_anim(view);
++		return 0;
++	}
++	uint64_t elapsed = eon_monotonic_ms() - view->open_anim.start_ms;
++	if (elapsed >= EON_OPEN_ANIM_MS) {
++		view_stop_open_anim(view);
++		return 0;
++	}
++	view->open_anim.progress = (float)elapsed / (float)EON_OPEN_ANIM_MS;
++	view_apply_open_anim_state(view);
++	if (view->open_anim.timer) {
++		wl_event_source_timer_update(view->open_anim.timer, EON_OPEN_ANIM_TICK_MS);
++	}
++	return 0;
++}
++
++void
++view_start_open_anim(struct view *view)
++{
++	int w = view->current.width > 0 ? view->current.width : view->pending.width;
++	int h = view->current.height > 0 ? view->current.height : view->pending.height;
++	if (!view || !view->mapped || view->minimized || view->fullscreen
++			|| !view->scene_tree || !view->content_tree
++			|| w <= 0 || h <= 0) {
++		return;
++	}
++	view_stop_open_anim(view);
++
++	view->open_anim.active = true;
++	view->open_anim.start_ms = eon_monotonic_ms();
++	view->open_anim.progress = 0.0f;
++	view->open_anim.scale_x = 0.04f;
++	view->open_anim.scale_y = 0.015f;
++	view->open_anim.alpha = 0.0f;
++
++	float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
++	view->open_anim.crt_halo = wlr_scene_rect_create(view->scene_tree, 8, 8, zero);
++	view->open_anim.crt_line = wlr_scene_rect_create(view->scene_tree, 8, 2, zero);
++
++	view_update_ambience_blur(view);
++	view_apply_open_anim_state(view);
++
++	view->open_anim.timer = wl_event_loop_add_timer(
++		server.wl_event_loop, eon_open_anim_tick, view);
++	if (view->open_anim.timer) {
++		wl_event_source_timer_update(view->open_anim.timer, EON_OPEN_ANIM_TICK_MS);
++	} else {
++		view_stop_open_anim(view);
++	}
++}
++
++/*
++ * EON-DE: Detached CRT TV Turn-Off animation (collapses vertically into a bright
++ * horizontal white scanline, then zips horizontally inward to a center spark).
++ * Copies live buffer pixels into a compositor-owned lab_data_buffer so the animation
++ * stays rock-solid even after the client disconnects immediately.
++ */
++#define EON_CLOSE_ANIM_MS 240
++#define EON_CLOSE_COLLAPSE_SPLIT 0.60f
++#define EON_CLOSE_ANIM_MAX_BUFS 8
++
++struct eon_close_buf_item {
++	struct wlr_scene_buffer *clone;
++	struct lab_data_buffer *owned_copy;
++	float rel_x;
++	float rel_y;
++	int nat_w;
++	int nat_h;
++	float base_opacity;
++};
++
++struct eon_close_anim {
++	struct wlr_scene_tree *tree;
++	struct wlr_scene_rect *fallback_pane;
++	struct wlr_scene_rect *crt_halo;
++	struct wlr_scene_rect *crt_line;
++	struct wl_event_source *timer;
++	struct wl_listener tree_destroy;
++	uint64_t start_ms;
++	float cx;
++	float cy;
++	int win_w;
++	int win_h;
++	int count;
++	struct eon_close_buf_item items[EON_CLOSE_ANIM_MAX_BUFS];
++};
++
++static bool
++eon_close_reject_input(struct wlr_scene_buffer *buffer, double *sx, double *sy)
++{
++	return false;
++}
++
++static struct lab_data_buffer *
++eon_copy_wlr_buffer_pixels(struct wlr_buffer *src)
++{
++	if (!src || src->width <= 0 || src->height <= 0) {
++		return NULL;
++	}
++	void *data = NULL;
++	uint32_t fmt = 0;
++	size_t stride = 0;
++	if (!wlr_buffer_begin_data_ptr_access(
++			src, WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &fmt, &stride)) {
++		return NULL;
++	}
++	struct lab_data_buffer *out = NULL;
++	if (data && (fmt == DRM_FORMAT_ARGB8888 || fmt == DRM_FORMAT_XRGB8888)) {
++		cairo_format_t cfmt = (fmt == DRM_FORMAT_XRGB8888)
++			? CAIRO_FORMAT_RGB24
++			: CAIRO_FORMAT_ARGB32;
++		cairo_surface_t *surf = cairo_image_surface_create(cfmt, src->width, src->height);
++		if (surf && cairo_surface_status(surf) == CAIRO_STATUS_SUCCESS) {
++			unsigned char *dst = cairo_image_surface_get_data(surf);
++			int dst_stride = cairo_image_surface_get_stride(surf);
++			size_t row_bytes = (size_t)src->width * 4;
++			const unsigned char *s = data;
++			for (int y = 0; y < src->height; y++) {
++				memcpy(dst + (size_t)y * (size_t)dst_stride,
++					s + (size_t)y * stride, row_bytes);
++			}
++			cairo_surface_mark_dirty(surf);
++			out = buffer_adopt_cairo_surface(surf);
++			if (!out) {
++				cairo_surface_destroy(surf);
++			}
++		} else if (surf) {
++			cairo_surface_destroy(surf);
++		}
++	}
++	wlr_buffer_end_data_ptr_access(src);
++	return out;
++}
++
++static void
++eon_close_anim_destroy(struct eon_close_anim *anim)
++{
++	if (!anim) {
++		return;
++	}
++	if (anim->timer) {
++		wl_event_source_remove(anim->timer);
++		anim->timer = NULL;
++	}
++	wl_list_remove(&anim->tree_destroy.link);
++	if (anim->tree) {
++		struct wlr_scene_tree *t = anim->tree;
++		anim->tree = NULL;
++		wlr_scene_node_destroy(&t->node);
++	}
++	for (int i = 0; i < anim->count; i++) {
++		if (anim->items[i].owned_copy) {
++			wlr_buffer_drop(&anim->items[i].owned_copy->base);
++			anim->items[i].owned_copy = NULL;
++		}
++	}
++	free(anim);
++}
++
++static void
++eon_close_anim_handle_tree_destroy(struct wl_listener *listener, void *data)
++{
++	struct eon_close_anim *anim = wl_container_of(listener, anim, tree_destroy);
++	anim->tree = NULL;
++	eon_close_anim_destroy(anim);
++}
++
++static void
++eon_close_anim_apply(struct eon_close_anim *anim, float t)
++{
++	float sx = 1.0f;
++	float sy = 1.0f;
++	float win_alpha = 1.0f;
++	float beam_w_frac = 1.0f;
++	float beam_alpha = 0.0f;
++
++	if (t < EON_CLOSE_COLLAPSE_SPLIT) {
++		float p = t / EON_CLOSE_COLLAPSE_SPLIT;
++		float ease = p * p;
++		sx = 1.0f;
++		sy = 1.0f - 0.985f * ease;
++		win_alpha = 1.0f - 0.25f * p;
++		beam_w_frac = 1.0f;
++		beam_alpha = p <= 0.30f ? 0.0f : (p - 0.30f) / 0.70f;
++	} else {
++		float p = (t - EON_CLOSE_COLLAPSE_SPLIT) / (1.0f - EON_CLOSE_COLLAPSE_SPLIT);
++		float ease = 1.0f - (1.0f - p) * (1.0f - p);
++		sx = 1.0f;
++		sy = 0.015f;
++		win_alpha = 0.0f;
++		beam_w_frac = 1.0f - 0.98f * ease;
++		beam_alpha = 1.0f - p * 0.85f;
++	}
++
++	for (int i = 0; i < anim->count; i++) {
++		struct eon_close_buf_item *it = &anim->items[i];
++		if (win_alpha <= 0.01f) {
++			wlr_scene_node_set_enabled(&it->clone->node, false);
++			continue;
++		}
++		int sw = (int)lroundf((float)it->nat_w * sx);
++		int sh = (int)lroundf((float)it->nat_h * sy);
++		if (sw < 2) {
++			sw = 2;
++		}
++		if (sh < 2) {
++			sh = 2;
++		}
++		int lx = (int)lroundf(anim->cx + it->rel_x * sx);
++		int ly = (int)lroundf(anim->cy + it->rel_y * sy);
++		wlr_scene_node_set_enabled(&it->clone->node, true);
++		wlr_scene_node_set_position(&it->clone->node, lx, ly);
++		wlr_scene_buffer_set_dest_size(it->clone, sw, sh);
++		wlr_scene_buffer_set_opacity(it->clone, it->base_opacity * win_alpha);
++	}
++
++	if (anim->fallback_pane) {
++		if (win_alpha <= 0.01f) {
++			wlr_scene_node_set_enabled(&anim->fallback_pane->node, false);
++		} else {
++			int sw = (int)lroundf((float)anim->win_w * sx);
++			int sh = (int)lroundf((float)anim->win_h * sy);
++			if (sw < 2) {
++				sw = 2;
++			}
++			if (sh < 2) {
++				sh = 2;
++			}
++			float glow = beam_alpha * 0.45f;
++			float r = 0.07f + glow * 0.65f;
++			float g = 0.11f + glow * 0.80f;
++			float b = 0.14f + glow * 0.86f;
++			float a = win_alpha * 0.90f;
++			float pc[4] = { r * a, g * a, b * a, a };
++			wlr_scene_rect_set_size(anim->fallback_pane, sw, sh);
++			wlr_scene_rect_set_color(anim->fallback_pane, pc);
++			wlr_scene_node_set_position(&anim->fallback_pane->node,
++				(int)lroundf(anim->cx - (float)sw * 0.5f),
++				(int)lroundf(anim->cy - (float)sh * 0.5f));
++			wlr_scene_node_set_enabled(&anim->fallback_pane->node, true);
++		}
++	}
++
++	int bw = (int)lroundf((float)anim->win_w * beam_w_frac);
++	if (bw < 4) {
++		bw = 4;
++	}
++	int halo_h = 8;
++	int line_h = 2;
++	int bx = (int)lroundf(anim->cx - (float)bw * 0.5f);
++	if (anim->crt_halo) {
++		float hc[4] = {
++			0.65f * beam_alpha * 0.52f,
++			0.95f * beam_alpha * 0.52f,
++			1.00f * beam_alpha * 0.52f,
++			beam_alpha * 0.52f,
++		};
++		wlr_scene_rect_set_size(anim->crt_halo, bw, halo_h);
++		wlr_scene_rect_set_color(anim->crt_halo, hc);
++		wlr_scene_node_set_position(&anim->crt_halo->node, bx,
++			(int)lroundf(anim->cy - (float)halo_h * 0.5f));
++		wlr_scene_node_set_enabled(&anim->crt_halo->node, beam_alpha > 0.01f);
++	}
++	if (anim->crt_line) {
++		float lc[4] = { beam_alpha, beam_alpha, beam_alpha, beam_alpha };
++		wlr_scene_rect_set_size(anim->crt_line, bw, line_h);
++		wlr_scene_rect_set_color(anim->crt_line, lc);
++		wlr_scene_node_set_position(&anim->crt_line->node, bx,
++			(int)lroundf(anim->cy - (float)line_h * 0.5f));
++		wlr_scene_node_set_enabled(&anim->crt_line->node, beam_alpha > 0.01f);
++	}
++}
++
++static int
++eon_close_anim_tick(void *data)
++{
++	struct eon_close_anim *anim = data;
++	if (!anim || !anim->tree) {
++		eon_close_anim_destroy(anim);
++		return 0;
++	}
++	uint64_t elapsed = eon_monotonic_ms() - anim->start_ms;
++	if (elapsed >= EON_CLOSE_ANIM_MS) {
++		eon_close_anim_destroy(anim);
++		return 0;
++	}
++	float t = (float)elapsed / (float)EON_CLOSE_ANIM_MS;
++	eon_close_anim_apply(anim, t);
++	if (anim->timer) {
++		wl_event_source_timer_update(anim->timer, EON_OPEN_ANIM_TICK_MS);
++	}
++	return 0;
++}
++
++static void
++eon_close_collect_buffer(struct wlr_scene_buffer *src, int sx, int sy, void *data)
++{
++	struct eon_close_anim *anim = data;
++	if (!src || !src->buffer || anim->count >= EON_CLOSE_ANIM_MAX_BUFS) {
++		return;
++	}
++	int nw = src->dst_width > 0 ? src->dst_width : src->buffer->width;
++	int nh = src->dst_height > 0 ? src->dst_height : src->buffer->height;
++	if (nw <= 0 || nh <= 0) {
++		return;
++	}
++	struct lab_data_buffer *owned = eon_copy_wlr_buffer_pixels(src->buffer);
++	struct wlr_buffer *use_buf = owned ? &owned->base : src->buffer;
++	struct wlr_scene_buffer *clone = wlr_scene_buffer_create(anim->tree, use_buf);
++	if (!clone) {
++		if (owned) {
++			wlr_buffer_drop(&owned->base);
++		}
++		return;
++	}
++	clone->point_accepts_input = eon_close_reject_input;
++	if (!wlr_fbox_empty(&src->src_box)) {
++		wlr_scene_buffer_set_source_box(clone, &src->src_box);
++	}
++	wlr_scene_buffer_set_transform(clone, src->transform);
++	wlr_scene_buffer_set_filter_mode(clone, WLR_SCALE_FILTER_BILINEAR);
++
++	struct eon_close_buf_item *it = &anim->items[anim->count++];
++	it->clone = clone;
++	it->owned_copy = owned;
++	it->rel_x = (float)sx - anim->cx;
++	it->rel_y = (float)sy - anim->cy;
++	it->nat_w = nw;
++	it->nat_h = nh;
++	it->base_opacity = src->opacity > 0.0f ? src->opacity : 1.0f;
++}
++
++void
++view_start_close_anim(struct view *view)
++{
++	if (!view || view->minimized || view->fullscreen
++			|| !view->scene_tree || !view->content_tree
++			|| !view->scene_tree->node.parent
++			|| !view->scene_tree->node.enabled
++			|| view->current.width <= 0 || view->current.height <= 0) {
++		return;
++	}
++	if (view->open_anim.active && view->open_anim.alpha < 0.15f) {
++		return;
++	}
++
++	struct eon_close_anim *anim = znew(*anim);
++	anim->tree = wlr_scene_tree_create(view->scene_tree->node.parent);
++	if (!anim->tree) {
++		free(anim);
++		return;
++	}
++	wlr_scene_node_place_above(&anim->tree->node, &view->scene_tree->node);
++	anim->tree_destroy.notify = eon_close_anim_handle_tree_destroy;
++	wl_signal_add(&anim->tree->node.events.destroy, &anim->tree_destroy);
++
++	anim->win_w = view->current.width;
++	anim->win_h = view->current.height;
++	anim->cx = (float)view->current.x + (float)anim->win_w * 0.5f;
++	anim->cy = (float)view->current.y + (float)anim->win_h * 0.5f;
++	anim->start_ms = eon_monotonic_ms();
++
++	if (view->ambience_blur && view->ambience_blur->node.enabled
++			&& view->ambience_blur->buffer) {
++		int bx = 0, by = 0;
++		if (wlr_scene_node_coords(&view->ambience_blur->node, &bx, &by)) {
++			eon_close_collect_buffer(view->ambience_blur, bx, by, anim);
++		}
++	}
++
++	wlr_scene_node_for_each_buffer(
++		&view->content_tree->node, eon_close_collect_buffer, anim);
++
++	float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
++	if (anim->count == 0) {
++		anim->fallback_pane = wlr_scene_rect_create(
++			anim->tree, anim->win_w, anim->win_h, zero);
++	}
++	anim->crt_halo = wlr_scene_rect_create(anim->tree, anim->win_w, 8, zero);
++	anim->crt_line = wlr_scene_rect_create(anim->tree, anim->win_w, 2, zero);
++
++	eon_close_anim_apply(anim, 0.0f);
++	anim->timer = wl_event_loop_add_timer(
++		server.wl_event_loop, eon_close_anim_tick, anim);
++	if (anim->timer) {
++		wl_event_source_timer_update(anim->timer, EON_OPEN_ANIM_TICK_MS);
++	} else {
++		eon_close_anim_destroy(anim);
++	}
++}
++
++static void
++view_set_opacity(struct view *view, bool activated)
++{
++	if (!view) {
++		return;
++	}
++	view_update_ambience_blur(view);
++	if (view->open_anim.active) {
++		view_apply_open_anim_state(view);
++		return;
++	}
++	/*
++	 * EON-DE: Sailfish OS Ambience frosted glass on floating & tiled windows
++	 * (translucent content + titlebar over screen-aligned Gaussian-blurred wallpaper).
++	 * Fullscreen & maximized windows remain 100% opaque for crisp video/reading.
++	 */
++	float opacity = view_target_opacity(view, activated);
++	if (view->content_tree) {
++		apply_tree_opacity(view->content_tree, opacity);
++	}
++	ssd_set_opacity(view->ssd, opacity);
++}
++
++void
++view_update_opacity(struct view *view)
++{
++	if (!view) {
++		return;
++	}
++	view_set_opacity(view, view == server.active_view);
++}
++
+ void
+ view_set_activated(struct view *view, bool activated)
+ {
+ 	assert(view);
+ 	ssd_set_active(view->ssd, activated);
++	view_set_opacity(view, activated);
+ 	if (view->impl->set_activated) {
+ 		view->impl->set_activated(view, activated);
+ 	}
+@@ -564,6 +1417,9 @@ void
+ view_moved(struct view *view)
+ {
+ 	assert(view);
++	if (view->open_anim.active && server.grabbed_view == view) {
++		view_stop_open_anim(view);
++	}
+ 	wlr_scene_node_set_position(&view->scene_tree->node,
+ 		view->current.x, view->current.y);
+ 	/*
+@@ -576,6 +1432,7 @@ view_moved(struct view *view)
+ 	}
+ 	view_update_outputs(view);
+ 	ssd_update_geometry(view->ssd);
++	view_update_opacity(view);
+ 	cursor_update_focus();
+ 	if (rc.resize_indicator && server.grabbed_view == view) {
+ 		resize_indicator_update(view);
+@@ -825,6 +1682,7 @@ view_minimize(struct view *view, bool minimized)
+ 			desktop_focus_view(view, /* raise */ true);
+ 		}
+ 	}
++	eon_write_tiled_state();
+ }
+ 
+ bool
+@@ -1357,6 +2215,7 @@ view_set_maximized(struct view *view, enum view_axis maximized)
+ 	}
+ 
+ 	view->maximized = maximized;
++	view_update_opacity(view);
+ 	wl_signal_emit_mutable(&view->events.maximized, NULL);
+ 
+ 	/*
+@@ -1400,6 +2259,68 @@ view_is_floating(struct view *view)
  		|| view_is_tiled(view));
  }
  
 +/*
 + * EON-DE: atomically write mapped tiled views to $XDG_RUNTIME_DIR/eon-tiled.state
-+ * so eon-panel can render left/right split-screen half-arc indicators on the dock.
++ * so eon-dock can render half-arc (split) and quarter-arc (corner) ring indicators.
 + */
 +static void
 +eon_write_tiled_state(void)
@@ -554,10 +2047,23 @@ index f24a9b9..8773ad2 100644
 +			continue;
 +		}
 +		const char *side = NULL;
-+		if (v->tiled & LAB_EDGE_LEFT) {
++		enum lab_edge edges = v->tiled & LAB_EDGES_ALL;
++		if (edges == LAB_EDGES_TOP_LEFT) {
++			side = "top-left";
++		} else if (edges == LAB_EDGES_TOP_RIGHT) {
++			side = "top-right";
++		} else if (edges == LAB_EDGES_BOTTOM_LEFT) {
++			side = "bottom-left";
++		} else if (edges == LAB_EDGES_BOTTOM_RIGHT) {
++			side = "bottom-right";
++		} else if (edges == LAB_EDGE_LEFT) {
 +			side = "left";
-+		} else if (v->tiled & LAB_EDGE_RIGHT) {
++		} else if (edges == LAB_EDGE_RIGHT) {
 +			side = "right";
++		} else if (edges == LAB_EDGE_TOP) {
++			side = "top";
++		} else if (edges == LAB_EDGE_BOTTOM) {
++			side = "bottom";
 +		}
 +		if (side) {
 +			fprintf(f, "%s\t%s\n", v->app_id, side);
@@ -570,7 +2076,7 @@ index f24a9b9..8773ad2 100644
  static void
  view_notify_tiled(struct view *view)
  {
-@@ -1407,6 +1458,7 @@ view_notify_tiled(struct view *view)
+@@ -1407,6 +2328,7 @@ view_notify_tiled(struct view *view)
  	if (view->impl->notify_tiled) {
  		view->impl->notify_tiled(view);
  	}
@@ -578,191 +2084,45 @@ index f24a9b9..8773ad2 100644
  }
  
  /* Reset tiled state of view without changing geometry */
-@@ -2574,6 +2626,7 @@ view_destroy(struct view *view)
+@@ -1736,6 +2658,7 @@ view_set_fullscreen(struct view *view, bool fullscreen)
+ 	}
+ 
+ 	set_fullscreen(view, fullscreen);
++	view_update_opacity(view);
+ 	if (view_is_floating(view)) {
+ 		view_apply_natural_geometry(view);
+ 	} else {
+@@ -2574,6 +3497,9 @@ view_destroy(struct view *view)
  	clear_last_placement(view);
  	view_set_icon(view, NULL, NULL);
  	menu_on_view_destroy(view);
++	view_stop_open_anim(view);
++	view->ambience_blur = NULL;
 +	eon_write_tiled_state();
  
  	/*
  	 * Destroy the view's scene tree. View methods assume this is non-NULL,
-diff --git a/src/workspaces.c b/src/workspaces.c
-index 42f2c2e..797d53b 100644
---- a/src/workspaces.c
-+++ b/src/workspaces.c
-@@ -5,9 +5,11 @@
- #include <cairo.h>
- #include <pango/pangocairo.h>
- #include <errno.h>
-+#include <math.h>
- #include <stdlib.h>
- #include <string.h>
- #include <strings.h>
-+#include <time.h>
- #include <wlr/types/wlr_ext_workspace_v1.h>
- #include <wlr/types/wlr_output_layout.h>
- #include <wlr/types/wlr_scene.h>
-@@ -447,6 +449,114 @@ suspend_all_views_on_current_workspace(bool suspended)
-  * when this function is called from desktop_focus_view(), in order to
-  * avoid unnecessary extra focus changes and possible recursion.
-  */
-+/*
-+ * EON-DE: smooth vertical slide animation when switching workspaces (Ubuntu 20.04 feel).
-+ */
-+static struct {
-+	struct wl_event_source *timer;
-+	struct workspace *from;
-+	struct workspace *to;
-+	int dir;       /* +1 = moving down (next), -1 = moving up (prev) */
-+	int slide_h;
-+	uint64_t start_ms;
-+} ws_slide;
-+
-+static uint64_t
-+ws_now_ms(void)
-+{
-+	struct timespec ts;
-+	clock_gettime(CLOCK_MONOTONIC, &ts);
-+	return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
-+}
-+
-+static void
-+ws_slide_finish(void)
-+{
-+	if (ws_slide.from && ws_slide.from->tree) {
-+		wlr_scene_node_set_position(&ws_slide.from->tree->node, 0, 0);
-+		if (ws_slide.from != server.workspaces.current) {
-+			wlr_scene_node_set_enabled(&ws_slide.from->tree->node, false);
-+		}
-+	}
-+	if (ws_slide.to && ws_slide.to->tree) {
-+		wlr_scene_node_set_position(&ws_slide.to->tree->node, 0, 0);
-+	}
-+	ws_slide.from = NULL;
-+	ws_slide.to = NULL;
-+}
-+
-+static int
-+ws_slide_tick(void *data)
-+{
-+	if (!ws_slide.from || !ws_slide.to) {
-+		return 0;
-+	}
-+	const double duration_ms = 220.0;
-+	double t = (double)(ws_now_ms() - ws_slide.start_ms) / duration_ms;
-+	if (t >= 1.0) {
-+		ws_slide_finish();
-+		return 0;
-+	}
-+	/* ease-out cubic */
-+	double inv = 1.0 - t;
-+	double eased = 1.0 - inv * inv * inv;
-+	int from_y = (int)lround(-(double)(ws_slide.dir * ws_slide.slide_h) * eased);
-+	int to_y = (int)lround((double)(ws_slide.dir * ws_slide.slide_h) * (1.0 - eased));
-+	wlr_scene_node_set_position(&ws_slide.from->tree->node, 0, from_y);
-+	wlr_scene_node_set_position(&ws_slide.to->tree->node, 0, to_y);
-+	wl_event_source_timer_update(ws_slide.timer, 8);
-+	return 0;
-+}
-+
-+static int
-+workspace_index_of(struct workspace *ws)
-+{
-+	int idx = 0;
-+	struct workspace *iter;
-+	wl_list_for_each(iter, &server.workspaces.all, link) {
-+		if (iter == ws) {
-+			return idx;
-+		}
-+		idx++;
-+	}
-+	return 0;
-+}
-+
-+static void
-+ws_slide_start(struct workspace *from, struct workspace *to)
-+{
-+	ws_slide_finish();
-+
-+	struct wlr_box layout_box;
-+	wlr_output_layout_get_box(server.output_layout, NULL, &layout_box);
-+	int slide_h = layout_box.height > 0 ? layout_box.height : 720;
-+
-+	if (!ws_slide.timer && server.wl_event_loop) {
-+		ws_slide.timer = wl_event_loop_add_timer(
-+			server.wl_event_loop, ws_slide_tick, NULL);
-+	}
-+	if (!ws_slide.timer) {
-+		wlr_scene_node_set_enabled(&from->tree->node, false);
-+		wlr_scene_node_set_position(&to->tree->node, 0, 0);
-+		wlr_scene_node_set_enabled(&to->tree->node, true);
-+		return;
-+	}
-+
-+	int from_idx = workspace_index_of(from);
-+	int to_idx = workspace_index_of(to);
-+	ws_slide.from = from;
-+	ws_slide.to = to;
-+	ws_slide.dir = (to_idx >= from_idx) ? 1 : -1;
-+	ws_slide.slide_h = slide_h;
-+	ws_slide.start_ms = ws_now_ms();
-+
-+	wlr_scene_node_set_position(&from->tree->node, 0, 0);
-+	wlr_scene_node_set_enabled(&from->tree->node, true);
-+	wlr_scene_node_set_position(&to->tree->node, 0, ws_slide.dir * slide_h);
-+	wlr_scene_node_set_enabled(&to->tree->node, true);
-+	wl_event_source_timer_update(ws_slide.timer, 8);
-+}
-+
- void
- workspaces_switch_to(struct workspace *target, bool update_focus)
- {
-@@ -455,14 +565,11 @@ workspaces_switch_to(struct workspace *target, bool update_focus)
- 		return;
- 	}
- 
-+	struct workspace *old_ws = server.workspaces.current;
- 	suspend_all_views_on_current_workspace(true);
- 
--	/* Disable the old workspace */
--	wlr_scene_node_set_enabled(
--		&server.workspaces.current->tree->node, false);
--
- 	wlr_ext_workspace_handle_v1_set_active(
--		server.workspaces.current->ext_workspace, false);
-+		old_ws->ext_workspace, false);
- 
- 	/*
- 	 * Move Omnipresent views to new workspace.
-@@ -476,15 +583,15 @@ workspaces_switch_to(struct workspace *target, bool update_focus)
+diff --git a/src/xdg.c b/src/xdg.c
+index 5bae075..70407f7 100644
+--- a/src/xdg.c
++++ b/src/xdg.c
+@@ -363,6 +363,7 @@ handle_commit(struct wl_listener *listener, void *data)
+ 			toplevel->scheduled.height = view->current.height;
  		}
  	}
++	view_update_opacity(view);
+ }
  
--	/* Enable the new workspace */
--	wlr_scene_node_set_enabled(&target->tree->node, true);
--
- 	/* Save the last visited workspace */
--	server.workspaces.last = server.workspaces.current;
-+	server.workspaces.last = old_ws;
+ static int
+diff --git a/src/xwayland.c b/src/xwayland.c
+index 5dd1a47..30cebb1 100644
+--- a/src/xwayland.c
++++ b/src/xwayland.c
+@@ -304,6 +304,7 @@ handle_commit(struct wl_listener *listener, void *data)
+ 		view_impl_apply_geometry(view, state->width, state->height);
+ 		view_moved(view);
+ 	}
++	view_update_opacity(view);
+ }
  
- 	/* Make sure new views will spawn on the new workspace */
- 	server.workspaces.current = target;
- 
-+	/* Animate vertical slide between old_ws and target */
-+	ws_slide_start(old_ws, target);
-+
- 	struct view *grabbed_view = server.grabbed_view;
- 	if (grabbed_view && !server.seat.drag.active) {
- 		view_move_to_workspace(grabbed_view, target);
-@@ -648,6 +755,11 @@ workspaces_reconfigure(void)
- void
- workspaces_destroy(void)
- {
-+	ws_slide_finish();
-+	if (ws_slide.timer) {
-+		wl_event_source_remove(ws_slide.timer);
-+		ws_slide.timer = NULL;
-+	}
- 	struct workspace *workspace, *tmp;
- 	wl_list_for_each_safe(workspace, tmp, &server.workspaces.all, link) {
- 		destroy_workspace(workspace);
+ static void

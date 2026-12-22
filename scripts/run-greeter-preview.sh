@@ -9,7 +9,7 @@ if [ ! -f /etc/alpine-release ]; then
 fi
 
 export GDK_BACKEND=wayland
-export GTK_THEME="Adwaita:dark"
+unset GTK_THEME
 export XDG_CONFIG_HOME="/workspace/config"
 export XDG_DATA_DIRS="/workspace/share:/workspace/build/share:/usr/local/share:/usr/share"
 

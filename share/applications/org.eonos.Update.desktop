@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=System Update
+Name[uk]=Оновлення системи
+GenericName=EON OS Updater
+GenericName[uk]=Оновлення системи EON OS
+Comment=Update EON OS Edge, EON Shell, Alpine packages, and Flatpak apps
+Comment[uk]=Оновити EON OS Edge, EON Shell, пакети Alpine та застосунки Flatpak
+Exec=ptyxis --title="EON OS Update" -- eon-update --pause
+Icon=system-software-update
+Terminal=false
+Categories=System;Settings;
+Keywords=update;upgrade;ota;apk;flatpak;github;оновлення;система;
+StartupNotify=true

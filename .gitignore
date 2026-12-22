@@ -7,8 +7,23 @@
 /.ash_history
 
 # Runtime app state generated during nested dev sessions
+/.face
+/open.png
+/close.png
 /config/glib-2.0/
 /config/Mousepad/
+/config/evolution/
+/config/epiphany/
+/config/dconf/
+/config/org.gnome.Ptyxis/
+/config/ibus/
+/config/mozilla/
+/config/pulse/
+/config/eon-de/wallpaper
+/config/eon-de/connect-identity.json
+/config/eon-de/displays.sh
+/config/eon-de/power.conf
+/config/labwc/environment
 __pycache__/
 *.pyc
 
@@ -20,8 +35,9 @@ __pycache__/
 /vm/share/*
 !/vm/share/.gitkeep
 
-# Cloned upstream repos (fetched automatically by scripts/build-labwc.sh & scripts/install-icons.sh)
+# Cloned upstream repos (fetched automatically by scripts/build-labwc.sh, build-amberol.sh & install-icons.sh)
 /labwc/
+/amberol/
 /icons/Fluent-icon-Eon-OS/
 
 # Editor / OS clutter

@@ -25,7 +25,7 @@ if [ -x "$GREETER_BIN" ] \
    && [ -n "$LAYER_SHELL_LIB" ] \
    && [ -r /usr/lib/girepository-1.0/Gtk4SessionLock-1.0.typelib ]; then
     export GDK_BACKEND=wayland
-    export GTK_THEME="Adwaita:dark"
+    unset GTK_THEME
     export LD_PRELOAD="${LAYER_SHELL_LIB}${LD_PRELOAD:+:$LD_PRELOAD}"
     if [ "${EON_DE_DEV:-0}" = "1" ]; then
         exec "$GREETER_BIN" --lock-now --dev-lock
