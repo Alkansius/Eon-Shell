@@ -86,6 +86,13 @@ if command -v wl-paste >/dev/null 2>&1 && command -v clipman >/dev/null 2>&1; th
     wl-paste -t text --watch clipman store >/tmp/clipman.log 2>&1 &
 fi
 
+# Auto-enable 125% scaling on first login for laptops / screens <= 15.6" (skipped if displays.sh exists)
+if command -v eon-auto-scale >/dev/null 2>&1; then
+    eon-auto-scale >/tmp/eon-auto-scale.log 2>&1 || true
+elif [ -x /workspace/scripts/eon-auto-scale ]; then
+    /workspace/scripts/eon-auto-scale >/tmp/eon-auto-scale.log 2>&1 || true
+fi
+
 # Restore saved monitor resolution/scale layout if user configured Displays in Settings
 if [ -x "${XDG_CONFIG_HOME:-$HOME/.config}/eon-de/displays.sh" ]; then
     "${XDG_CONFIG_HOME:-$HOME/.config}/eon-de/displays.sh" >/tmp/eon-displays.log 2>&1 || true

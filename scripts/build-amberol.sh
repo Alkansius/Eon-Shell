@@ -49,6 +49,11 @@ if [ "${NEED_SETUP}" -eq 1 ]; then
         ${1:+--reconfigure}
 fi
 
+# Always recompile Blueprint templates + gresource so UI/CSS edits never go stale
+mkdir -p "${BUILD_DIR}/src/gtk"
+rm -f "${BUILD_DIR}/src/gtk/"*.ui "${BUILD_DIR}/src/amberol.gresource"
+blueprint-compiler batch-compile "${BUILD_DIR}/src/gtk" "${SRC_DIR}/src/gtk" "${SRC_DIR}/src/gtk/"*.blp
+
 meson compile -C "${BUILD_DIR}"
 cp -f "${BUILD_DIR}/src/amberol" "${BIN_DIR}/eon-music"
 strip --strip-unneeded "${BIN_DIR}/eon-music" 2>/dev/null || true
