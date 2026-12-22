@@ -155,17 +155,15 @@ button.eon-cc-badge:disabled {
 }
 
 /* Live MPRIS Media Playback Card */
-.eon-cc-media-card {
-    margin-top: 0;
-    padding: 10px 10px 10px 10px;
-}
-
 button.eon-cc-media-raise {
+    min-width: 0;
+    min-height: 0;
     background-color: transparent;
     background-image: none;
     border: none;
-    padding: 2px;
-    border-radius: 8px;
+    padding: 0;
+    margin: 0;
+    border-radius: 4px;
     box-shadow: none;
 }
 
@@ -173,66 +171,9 @@ button.eon-cc-media-raise:hover {
     background-color: rgba(255, 255, 255, 0.05);
 }
 
-.eon-cc-media-cover {
-    border-radius: 9px;
-    background-color: #1c2633;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-}
-
 .eon-cc-media-fallback {
     color: @eon_accent_bright;
     -gtk-icon-style: symbolic;
-}
-
-.eon-cc-media-title {
-    font-size: 13px;
-    font-weight: 600;
-    color: #f8fafc;
-}
-
-.eon-cc-media-artist {
-    font-size: 11.5px;
-    color: #94a3b8;
-}
-
-.eon-cc-media-controls {
-    padding-top: 2px;
-}
-
-button.eon-cc-media-btn {
-    min-width: 32px;
-    min-height: 32px;
-    padding: 0;
-    border-radius: 999px;
-    background-color: #1c2531;
-    background-image: none;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    color: #e2e8f0;
-    box-shadow: none;
-    -gtk-icon-style: symbolic;
-}
-
-button.eon-cc-media-btn:hover {
-    background-color: #253345;
-    border-color: @eon_accent;
-    color: #ffffff;
-}
-
-button.eon-cc-media-play-btn {
-    min-width: 38px;
-    min-height: 38px;
-    padding: 0;
-    border-radius: 999px;
-    background-color: @eon_accent;
-    background-image: none;
-    border: none;
-    color: #071014;
-    box-shadow: none;
-    -gtk-icon-style: symbolic;
-}
-
-button.eon-cc-media-play-btn:hover {
-    background-color: @eon_accent_bright;
 }
 
 /* Live Notification feed (EON Connect phone notifications & system alerts) */
@@ -529,17 +470,17 @@ button.eon-banner-grip-btn:hover {
 }
 
 .eon-cc-media-right {
-    padding: 4px 8px 5px 8px;
+    padding: 3px 8px 4px 8px;
 }
 
 .eon-cc-media-artist {
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 500;
     color: #f1f5f9;
 }
 
 .eon-cc-media-title {
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 400;
     color: #cbd5e1;
 }
@@ -549,9 +490,10 @@ button.eon-banner-grip-btn:hover {
 }
 
 button.eon-cc-media-ring-btn {
-    min-width: 20px;
-    min-height: 20px;
+    min-width: 19px;
+    min-height: 19px;
     padding: 0;
+    margin: 0;
     border-radius: 999px;
     background-color: transparent;
     background-image: none;

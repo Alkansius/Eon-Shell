@@ -98,7 +98,7 @@ tabbar tab:selected {
 
 /* Unified EON OS button language: borderless pills (999px) & circular icon buttons
  * (rings/borders live exclusively on dock running-app indicators). */
-button:not(.eon-wp-card):not(.eon-monitor-box):not(.eon-cat-tile):not(.eon-desktop-drive):not(.eon-drawer-tile-btn):not(.eon-launcher-btn):not(.eon-banner-tab):not(.eon-cc-media-raise),
+button:not(.eon-wp-card):not(.eon-monitor-box):not(.eon-cat-tile):not(.eon-desktop-drive):not(.eon-drawer-tile-btn):not(.eon-launcher-btn):not(.eon-banner-tab):not(.eon-cc-media-raise):not(.eon-cc-media-ring-btn),
 menubutton > button,
 dropdown > button,
 splitbutton {

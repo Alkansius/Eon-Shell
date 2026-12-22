@@ -13,9 +13,8 @@ use std::time::SystemTime;
 use eon_core::ipc;
 use eon_core::telemetry::{self, NetKind, TelemetrySnapshot};
 use gtk4::cairo;
-use gtk4::gdk::Key;
-use gtk4::gdk_pixbuf::Pixbuf;
-use gtk4::gio;
+use gtk4::gdk::{Key, Texture};
+use gtk4::gdk_pixbuf::{InterpType, Pixbuf};
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
@@ -105,6 +104,18 @@ fn ambience_blur_path() -> Option<PathBuf> {
     let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
     let p = PathBuf::from(runtime).join("eon-ambience-blur.png");
     p.is_file().then_some(p)
+}
+
+fn load_square_cover_texture(path: &str, size: i32) -> Option<Texture> {
+    let pb = Pixbuf::from_file(path).ok()?;
+    let w = pb.width();
+    let h = pb.height();
+    let side = w.min(h).max(1);
+    let x = (w - side) / 2;
+    let y = (h - side) / 2;
+    let cropped = pb.new_subpixbuf(x, y, side, side);
+    let scaled = cropped.scale_simple(size, size, InterpType::Bilinear)?;
+    Some(Texture::for_pixbuf(&scaled))
 }
 
 fn build_ambience_backdrop() -> DrawingArea {
@@ -356,7 +367,9 @@ impl ControlApp {
         let media_cover_pic = Picture::new();
         media_cover_pic.set_content_fit(ContentFit::Cover);
         media_cover_pic.set_can_shrink(true);
-        media_cover_pic.set_size_request(62, 62);
+        media_cover_pic.set_size_request(58, 58);
+        media_cover_pic.set_hexpand(false);
+        media_cover_pic.set_vexpand(false);
         media_cover_pic.set_visible(false);
 
         let media_cover_fallback = Image::from_icon_name("audio-x-generic-symbolic");
@@ -367,7 +380,9 @@ impl ControlApp {
 
         let cover_box = gtk4::Box::new(Orientation::Vertical, 0);
         cover_box.add_css_class("eon-cc-media-cover");
-        cover_box.set_size_request(62, 62);
+        cover_box.set_size_request(58, 58);
+        cover_box.set_hexpand(false);
+        cover_box.set_vexpand(false);
         cover_box.set_halign(Align::Center);
         cover_box.set_valign(Align::Center);
         cover_box.set_vexpand(false);
@@ -447,7 +462,7 @@ impl ControlApp {
         media_controls.set_center_widget(Some(&media_center_group));
         media_controls.set_end_widget(Some(&media_repeat_btn));
 
-        let media_right = gtk4::Box::new(Orientation::Vertical, 3);
+        let media_right = gtk4::Box::new(Orientation::Vertical, 2);
         media_right.add_css_class("eon-cc-media-right");
         media_right.set_hexpand(true);
         media_right.set_valign(Align::Center);
@@ -456,7 +471,7 @@ impl ControlApp {
 
         let media_card = gtk4::Box::new(Orientation::Horizontal, 0);
         media_card.add_css_class("eon-cc-media-card");
-        media_card.set_size_request(-1, 62);
+        media_card.set_size_request(-1, 58);
         media_card.set_vexpand(false);
         media_card.set_valign(Align::Start);
         media_card.set_visible(false);
@@ -1067,12 +1082,14 @@ impl ControlApp {
 
                 if *self.last_art_path.borrow() != st.art_path {
                     *self.last_art_path.borrow_mut() = st.art_path.clone();
-                    if let Some(ref p) = st.art_path {
-                        self.media_cover_pic.set_file(Some(&gio::File::for_path(p)));
+                    if let Some(ref p) = st.art_path
+                        && let Some(tex) = load_square_cover_texture(p, 58)
+                    {
+                        self.media_cover_pic.set_paintable(Some(&tex));
                         self.media_cover_pic.set_visible(true);
                         self.media_cover_fallback.set_visible(false);
                     } else {
-                        self.media_cover_pic.set_file(None::<&gio::File>);
+                        self.media_cover_pic.set_paintable(None::<&Texture>);
                         self.media_cover_pic.set_visible(false);
                         self.media_cover_fallback.set_visible(true);
                     }
