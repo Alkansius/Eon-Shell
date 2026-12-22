@@ -1319,6 +1319,10 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::SUCCESS;
     }
 
+    let Some(_instance_lock) = ipc::acquire_single_instance("eon-control") else {
+        return glib::ExitCode::SUCCESS;
+    };
+
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
     app.run()

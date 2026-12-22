@@ -1147,6 +1147,10 @@ fn main() -> glib::ExitCode {
         }
     }
 
+    let Some(_instance_lock) = ipc::acquire_single_instance("eon-dock") else {
+        return glib::ExitCode::SUCCESS;
+    };
+
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
     app.run()

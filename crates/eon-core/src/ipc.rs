@@ -26,6 +26,21 @@ pub fn socket_path(name: &str) -> PathBuf {
     PathBuf::from(dir).join(name)
 }
 
+/// Atomically acquire a kernel-level non-blocking exclusive lock in `$XDG_RUNTIME_DIR`
+/// (completely independent of D-Bus session bus addresses). Keep the returned `File`
+/// alive for the lifetime of the process; returns `None` if an instance is already running.
+pub fn acquire_single_instance(daemon_name: &str) -> Option<fs::File> {
+    let path = socket_path(&format!("{daemon_name}.lock"));
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
 /// Fire-and-forget message to another EON-DE module's Unix socket.
 pub fn send(socket_name: &str, msg: &str) {
     let path = socket_path(socket_name);

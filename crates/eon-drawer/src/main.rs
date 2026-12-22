@@ -472,6 +472,10 @@ fn main() -> glib::ExitCode {
             _ => {}
         }
     }
+    let Some(_instance_lock) = ipc::acquire_single_instance("eon-drawer") else {
+        return glib::ExitCode::SUCCESS;
+    };
+
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
     app.run()

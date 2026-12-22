@@ -613,6 +613,10 @@ fn build_ui(app: &adw::Application) {
 }
 
 fn main() -> glib::ExitCode {
+    let Some(_instance_lock) = eon_core::ipc::acquire_single_instance("eon-surface") else {
+        return glib::ExitCode::SUCCESS;
+    };
+
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
     app.run()
