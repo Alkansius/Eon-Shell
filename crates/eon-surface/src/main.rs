@@ -469,6 +469,9 @@ fn sync_labwc_accent(p: eon_core::accent::AccentPalette) {
 }
 
 fn build_ui(app: &adw::Application) {
+    if !app.windows().is_empty() {
+        return;
+    }
     eon_core::init_dark_theme(SURFACE_CSS);
     if let Some(display) = gtk4::gdk::Display::default() {
         let theme = gtk4::IconTheme::for_display(&display);

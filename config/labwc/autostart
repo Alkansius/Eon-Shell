@@ -70,6 +70,10 @@ launch_mod() {
     # unexpectedly while the compositor Wayland socket is still active.
     (
         while [ -n "${WAYLAND_DISPLAY:-}" ] && [ -S "${XDG_RUNTIME_DIR:-/tmp}/${WAYLAND_DISPLAY}" ]; do
+            if command -v pgrep >/dev/null 2>&1 && pgrep -u "$(id -u)" -x "$name" >/dev/null 2>&1; then
+                sleep 1
+                continue
+            fi
             "$bin" >>"/tmp/${name}.log" 2>&1
             [ -S "${XDG_RUNTIME_DIR:-/tmp}/${WAYLAND_DISPLAY}" ] || break
             sleep 0.4

@@ -937,6 +937,9 @@ impl ControlApp {
     }
 
     fn open(&self) {
+        if self.revealer.reveals_child() {
+            return;
+        }
         ipc::send(ipc::SOCK_DRAWER, "close");
         let snap = TelemetrySnapshot::collect();
         self.update_snapshot(&snap);
@@ -1201,6 +1204,9 @@ fn make_round_badge(icon_name: &str, tooltip: &str) -> (Button, Image) {
 }
 
 fn build_ui(app: &adw::Application) {
+    if !app.windows().is_empty() {
+        return;
+    }
     let _guard = app.hold();
     std::mem::forget(_guard);
 

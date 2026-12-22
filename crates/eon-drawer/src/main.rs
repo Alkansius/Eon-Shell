@@ -436,6 +436,9 @@ fn launch_app(info: &gio::AppInfo) {
 }
 
 fn build_ui(app: &adw::Application) {
+    if !app.windows().is_empty() {
+        return;
+    }
     let _guard = app.hold();
     std::mem::forget(_guard);
 

@@ -44,7 +44,7 @@ fn resolve_icon_for_desktop_id(desktop_id: &str) -> (Image, String) {
             Some(gicon) => Image::from_gicon(&gicon),
             None => Image::from_icon_name("application-x-executable"),
         };
-        img.set_pixel_size(26);
+        img.set_pixel_size(32);
         return (img, name);
     }
     let stem = pins::stem(desktop_id);
@@ -58,7 +58,7 @@ fn resolve_icon_for_desktop_id(desktop_id: &str) -> (Image, String) {
         "application-x-executable"
     };
     let img = Image::from_icon_name(fallback_icon);
-    img.set_pixel_size(26);
+    img.set_pixel_size(32);
     let label = stem.rsplit('.').next().unwrap_or(&stem).to_string();
     (img, label)
 }
@@ -71,20 +71,20 @@ fn resolve_icon_for_app(app_id: &str) -> Image {
             && let Some(gicon) = info.icon()
         {
             let img = Image::from_gicon(&gicon);
-            img.set_pixel_size(26);
+            img.set_pixel_size(32);
             return img;
         }
         if let Some(display) = Display::default() {
             let theme = IconTheme::for_display(&display);
             if theme.has_icon(&lower) {
                 let img = Image::from_icon_name(&lower);
-                img.set_pixel_size(26);
+                img.set_pixel_size(32);
                 return img;
             }
         }
     }
     let img = Image::from_icon_name("application-x-executable");
-    img.set_pixel_size(26);
+    img.set_pixel_size(32);
     img
 }
 
@@ -691,6 +691,9 @@ impl DockAppsState {
 }
 
 fn build_ui(app: &adw::Application) {
+    if !app.windows().is_empty() {
+        return;
+    }
     eon_core::init_dark_theme(DOCK_CSS);
 
     let window = adw::ApplicationWindow::builder()

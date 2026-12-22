@@ -59,8 +59,8 @@ window.eon-dock-hot-corner-window {
 }
 
 button.eon-dock-btn {
-    min-width: 42px;
-    min-height: 42px;
+    min-width: 44px;
+    min-height: 44px;
     padding: 0;
     border-radius: 999px;
     border: none;
