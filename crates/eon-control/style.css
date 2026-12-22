@@ -470,38 +470,33 @@ button.eon-banner-grip-btn:hover {
 }
 
 .eon-cc-media-right {
-    padding: 3px 8px 4px 8px;
-}
-
-.eon-cc-media-artist {
-    font-size: 11px;
-    font-weight: 500;
-    color: #f1f5f9;
-}
-
-.eon-cc-media-title {
-    font-size: 10px;
-    font-weight: 400;
-    color: #cbd5e1;
+    padding: 4px 10px 5px 10px;
 }
 
 .eon-cc-media-controls {
-    padding-top: 1px;
+    padding-top: 2px;
 }
 
 button.eon-cc-media-ring-btn {
-    min-width: 19px;
-    min-height: 19px;
+    min-width: 28px;
+    min-height: 28px;
     padding: 0;
     margin: 0;
     border-radius: 999px;
     background-color: transparent;
     background-image: none;
-    border: 1.2px solid rgba(241, 245, 249, 0.78);
+    border: 1.3px solid rgba(241, 245, 249, 0.80);
     color: #f1f5f9;
     box-shadow: none;
     -gtk-icon-style: symbolic;
     transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+
+button.eon-cc-media-ring-btn.is-primary {
+    min-width: 32px;
+    min-height: 32px;
+    border-width: 1.5px;
+    border-color: rgba(255, 255, 255, 0.92);
 }
 
 button.eon-cc-media-ring-btn:hover {

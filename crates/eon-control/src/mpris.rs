@@ -208,6 +208,7 @@ pub fn call_player(bus_name: &str, method: &str) {
     );
 }
 
+#[allow(dead_code)]
 pub fn set_player_prop(bus_name: &str, prop: &str, value: glib::Variant) {
     let Some(bus) = session_bus() else {
         return;

@@ -186,6 +186,114 @@ fn build_ambience_backdrop() -> DrawingArea {
 }
 
 #[derive(Clone)]
+struct MediaMarquee {
+    area: DrawingArea,
+    text: Rc<RefCell<String>>,
+    offset: Rc<Cell<f64>>,
+    active: Rc<Cell<bool>>,
+}
+
+impl MediaMarquee {
+    fn new() -> Self {
+        let area = DrawingArea::new();
+        area.set_hexpand(true);
+        area.set_size_request(-1, 18);
+        area.set_valign(Align::Center);
+
+        let text = Rc::new(RefCell::new("Artist — Track".to_string()));
+        let offset = Rc::new(Cell::new(0.0f64));
+        let active = Rc::new(Cell::new(false));
+
+        let text_draw = Rc::clone(&text);
+        let offset_draw = Rc::clone(&offset);
+        area.set_draw_func(move |_widget, cr, w, h| {
+            if w <= 0 || h <= 0 {
+                return;
+            }
+            let wf = w as f64;
+            let hf = h as f64;
+            let label = text_draw.borrow().clone();
+            if label.is_empty() {
+                return;
+            }
+
+            cr.save().ok();
+            cr.rectangle(0.0, 0.0, wf, hf);
+            cr.clip();
+
+            cr.select_font_face("Inter", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+            cr.set_font_size(12.0);
+            cr.set_source_rgba(0.95, 0.97, 0.99, 0.96);
+
+            let chunk = format!("{label}     •     ");
+            let ext = match cr.text_extents(&chunk) {
+                Ok(e) => e,
+                Err(_) => {
+                    cr.restore().ok();
+                    return;
+                }
+            };
+            let advance = ext.x_advance().max(40.0);
+            let baseline = (hf + ext.height()) * 0.5 - 1.0;
+
+            let off = offset_draw.get().rem_euclid(advance);
+            let mut x = -off;
+            while x < wf {
+                cr.move_to(x, baseline);
+                let _ = cr.show_text(&chunk);
+                x += advance;
+            }
+            cr.restore().ok();
+        });
+
+        let mq = Self {
+            area,
+            text,
+            offset,
+            active,
+        };
+
+        // Smooth 30 FPS circular marquee ticker (auto-idles at 0% CPU when panel is closed).
+        let area_t = mq.area.clone();
+        let off_t = Rc::clone(&mq.offset);
+        let act_t = Rc::clone(&mq.active);
+        glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
+            if act_t.get() && area_t.is_mapped() {
+                off_t.set(off_t.get() + 1.05);
+                area_t.queue_draw();
+            }
+            glib::ControlFlow::Continue
+        });
+
+        mq
+    }
+
+    fn set_track(&self, artist: &str, title: &str) {
+        let a = artist.trim();
+        let t = title.trim();
+        let combined = if a.is_empty() {
+            t.to_string()
+        } else if t.is_empty() {
+            a.to_string()
+        } else {
+            format!("{a} — {t}")
+        };
+        if *self.text.borrow() != combined {
+            *self.text.borrow_mut() = combined;
+            self.offset.set(0.0);
+            self.area.queue_draw();
+        }
+    }
+
+    fn set_running(&self, run: bool) {
+        self.active.set(run);
+        if run {
+            self.area.queue_draw();
+        }
+    }
+}
+
+#[derive(Clone)]
 struct ControlApp {
     window: Window,
     revealer: Revealer,
@@ -204,17 +312,11 @@ struct ControlApp {
     media_card: gtk4::Box,
     media_cover_pic: Picture,
     media_cover_fallback: Image,
-    media_title: Label,
-    media_artist: Label,
+    media_marquee: MediaMarquee,
     media_play_icon: Image,
     media_prev_btn: Button,
     media_next_btn: Button,
-    media_shuffle_btn: Button,
-    media_repeat_btn: Button,
-    media_repeat_icon: Image,
     media_bus: Rc<RefCell<Option<String>>>,
-    media_shuffle_state: Rc<Cell<bool>>,
-    media_loop_state: Rc<RefCell<String>>,
     last_art_path: Rc<RefCell<Option<String>>>,
     notif_list: gtk4::Box,
     notif_scroll: ScrolledWindow,
@@ -358,16 +460,14 @@ impl ControlApp {
         sliders_card.append(&bright_row);
         sliders_card.append(&vol_row);
 
-        // 2.5. Live MPRIS Media Playback Widget (Figma Mockup 2: flush square cover left, centered Artist/Track + Shuffle/Prev/Stop/Play/Next/Repeat right)
+        // 2.5. Live MPRIS Media Playback Widget (flush square cover left, single-line circular marquee + Prev/Play/Next right)
         let media_bus: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-        let media_shuffle_state = Rc::new(Cell::new(false));
-        let media_loop_state: Rc<RefCell<String>> = Rc::new(RefCell::new("None".to_string()));
         let last_art_path: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
 
         let media_cover_pic = Picture::new();
         media_cover_pic.set_content_fit(ContentFit::Cover);
         media_cover_pic.set_can_shrink(true);
-        media_cover_pic.set_size_request(58, 58);
+        media_cover_pic.set_size_request(60, 60);
         media_cover_pic.set_hexpand(false);
         media_cover_pic.set_vexpand(false);
         media_cover_pic.set_visible(false);
@@ -380,12 +480,11 @@ impl ControlApp {
 
         let cover_box = gtk4::Box::new(Orientation::Vertical, 0);
         cover_box.add_css_class("eon-cc-media-cover");
-        cover_box.set_size_request(58, 58);
+        cover_box.set_size_request(60, 60);
         cover_box.set_hexpand(false);
         cover_box.set_vexpand(false);
         cover_box.set_halign(Align::Center);
         cover_box.set_valign(Align::Center);
-        cover_box.set_vexpand(false);
         cover_box.set_overflow(Overflow::Hidden);
         cover_box.append(&media_cover_pic);
         cover_box.append(&media_cover_fallback);
@@ -397,34 +496,18 @@ impl ControlApp {
             .build();
         cover_btn.add_css_class("eon-cc-media-raise");
 
-        let media_artist = Label::new(Some("Artist"));
-        media_artist.add_css_class("eon-cc-media-artist");
-        media_artist.set_halign(Align::Center);
-        media_artist.set_ellipsize(pango::EllipsizeMode::End);
-        media_artist.set_max_width_chars(22);
-
-        let media_title = Label::new(Some("Track"));
-        media_title.add_css_class("eon-cc-media-title");
-        media_title.set_halign(Align::Center);
-        media_title.set_ellipsize(pango::EllipsizeMode::End);
-        media_title.set_max_width_chars(24);
-
-        let media_meta = gtk4::Box::new(Orientation::Vertical, 1);
-        media_meta.set_hexpand(true);
-        media_meta.set_halign(Align::Center);
-        media_meta.append(&media_artist);
-        media_meta.append(&media_title);
+        let media_marquee = MediaMarquee::new();
 
         let media_raise_btn = Button::builder()
-            .child(&media_meta)
+            .child(&media_marquee.area)
             .has_frame(false)
             .hexpand(true)
             .build();
         media_raise_btn.add_css_class("eon-cc-media-raise");
 
-        let make_cc_media_ring = |icon_name: &str, tooltip: &str| -> (Button, Image) {
+        let make_cc_media_ring = |icon_name: &str, tooltip: &str, icon_px: i32, primary: bool| -> (Button, Image) {
             let ic = Image::from_icon_name(icon_name);
-            ic.set_pixel_size(11);
+            ic.set_pixel_size(icon_px);
             let b = Button::builder()
                 .child(&ic)
                 .tooltip_text(tooltip)
@@ -432,37 +515,27 @@ impl ControlApp {
                 .valign(Align::Center)
                 .build();
             b.add_css_class("eon-cc-media-ring-btn");
+            if primary {
+                b.add_css_class("is-primary");
+            }
             (b, ic)
         };
 
-        let (media_shuffle_btn, _) =
-            make_cc_media_ring("media-playlist-shuffle-symbolic", "Shuffle");
         let (media_prev_btn, _) =
-            make_cc_media_ring("media-skip-backward-symbolic", "Previous");
-        let (media_stop_btn, _) =
-            make_cc_media_ring("media-playback-stop-symbolic", "Stop");
+            make_cc_media_ring("media-skip-backward-symbolic", "Previous", 14, false);
         let (media_play_btn, media_play_icon) =
-            make_cc_media_ring("media-playback-start-symbolic", "Play / Pause");
+            make_cc_media_ring("media-playback-start-symbolic", "Play / Pause", 15, true);
         let (media_next_btn, _) =
-            make_cc_media_ring("media-skip-forward-symbolic", "Next");
-        let (media_repeat_btn, media_repeat_icon) =
-            make_cc_media_ring("media-playlist-repeat-symbolic", "Repeat");
+            make_cc_media_ring("media-skip-forward-symbolic", "Next", 14, false);
 
-        let media_center_group = gtk4::Box::new(Orientation::Horizontal, 5);
-        media_center_group.set_halign(Align::Center);
-        media_center_group.append(&media_prev_btn);
-        media_center_group.append(&media_stop_btn);
-        media_center_group.append(&media_play_btn);
-        media_center_group.append(&media_next_btn);
-
-        let media_controls = gtk4::CenterBox::new();
-        media_controls.set_hexpand(true);
+        let media_controls = gtk4::Box::new(Orientation::Horizontal, 16);
+        media_controls.set_halign(Align::Center);
         media_controls.add_css_class("eon-cc-media-controls");
-        media_controls.set_start_widget(Some(&media_shuffle_btn));
-        media_controls.set_center_widget(Some(&media_center_group));
-        media_controls.set_end_widget(Some(&media_repeat_btn));
+        media_controls.append(&media_prev_btn);
+        media_controls.append(&media_play_btn);
+        media_controls.append(&media_next_btn);
 
-        let media_right = gtk4::Box::new(Orientation::Vertical, 2);
+        let media_right = gtk4::Box::new(Orientation::Vertical, 4);
         media_right.add_css_class("eon-cc-media-right");
         media_right.set_hexpand(true);
         media_right.set_valign(Align::Center);
@@ -471,7 +544,7 @@ impl ControlApp {
 
         let media_card = gtk4::Box::new(Orientation::Horizontal, 0);
         media_card.add_css_class("eon-cc-media-card");
-        media_card.set_size_request(-1, 58);
+        media_card.set_size_request(-1, 60);
         media_card.set_vexpand(false);
         media_card.set_valign(Align::Start);
         media_card.set_visible(false);
@@ -655,17 +728,11 @@ impl ControlApp {
             media_card,
             media_cover_pic,
             media_cover_fallback,
-            media_title,
-            media_artist,
+            media_marquee,
             media_play_icon,
             media_prev_btn: media_prev_btn.clone(),
             media_next_btn: media_next_btn.clone(),
-            media_shuffle_btn: media_shuffle_btn.clone(),
-            media_repeat_btn: media_repeat_btn.clone(),
-            media_repeat_icon,
             media_bus: Rc::clone(&media_bus),
-            media_shuffle_state: Rc::clone(&media_shuffle_state),
-            media_loop_state: Rc::clone(&media_loop_state),
             last_art_path,
             notif_list,
             notif_scroll,
@@ -757,53 +824,6 @@ impl ControlApp {
                 if let Some(bus) = bus_ref.borrow().clone() {
                     mpris::raise_player(&bus);
                     cc_raise.close();
-                }
-            });
-        }
-        {
-            let bus_ref = Rc::clone(&media_bus);
-            let shuf_ref = Rc::clone(&media_shuffle_state);
-            let cc_ref = cc.clone();
-            media_shuffle_btn.connect_clicked(move |_| {
-                if let Some(bus) = bus_ref.borrow().clone() {
-                    let next = !shuf_ref.get();
-                    mpris::set_player_prop(&bus, "Shuffle", next.to_variant());
-                    let cc_delay = cc_ref.clone();
-                    glib::timeout_add_local_once(std::time::Duration::from_millis(120), move || {
-                        cc_delay.refresh_media();
-                    });
-                }
-            });
-        }
-        {
-            let bus_ref = Rc::clone(&media_bus);
-            let cc_ref = cc.clone();
-            media_stop_btn.connect_clicked(move |_| {
-                if let Some(bus) = bus_ref.borrow().clone() {
-                    mpris::call_player(&bus, "Stop");
-                    let cc_delay = cc_ref.clone();
-                    glib::timeout_add_local_once(std::time::Duration::from_millis(120), move || {
-                        cc_delay.refresh_media();
-                    });
-                }
-            });
-        }
-        {
-            let bus_ref = Rc::clone(&media_bus);
-            let loop_ref = Rc::clone(&media_loop_state);
-            let cc_ref = cc.clone();
-            media_repeat_btn.connect_clicked(move |_| {
-                if let Some(bus) = bus_ref.borrow().clone() {
-                    let next = match loop_ref.borrow().as_str() {
-                        "None" => "Playlist",
-                        "Playlist" => "Track",
-                        _ => "None",
-                    };
-                    mpris::set_player_prop(&bus, "LoopStatus", next.to_variant());
-                    let cc_delay = cc_ref.clone();
-                    glib::timeout_add_local_once(std::time::Duration::from_millis(120), move || {
-                        cc_delay.refresh_media();
-                    });
                 }
             });
         }
@@ -966,6 +986,7 @@ impl ControlApp {
         }
         self.window.set_visible(true);
         self.window.present();
+        self.media_marquee.set_running(self.media_card.is_visible());
         let rev = self.revealer.clone();
         glib::idle_add_local_once(move || rev.set_reveal_child(true));
         ipc::send(ipc::SOCK_DOCK, "control:open");
@@ -975,6 +996,7 @@ impl ControlApp {
         if !self.revealer.reveals_child() && !self.window.is_visible() {
             return;
         }
+        self.media_marquee.set_running(false);
         self.revealer.set_reveal_child(false);
         ipc::send(ipc::SOCK_DOCK, "control:closed");
     }
@@ -1049,8 +1071,7 @@ impl ControlApp {
         match mpris::query_active() {
             Some(st) => {
                 *self.media_bus.borrow_mut() = Some(st.bus_name);
-                self.media_title.set_text(&st.title);
-                self.media_artist.set_text(&st.artist);
+                self.media_marquee.set_track(&st.artist, &st.title);
                 self.media_play_icon.set_icon_name(Some(if st.playing {
                     "media-playback-pause-symbolic"
                 } else {
@@ -1059,31 +1080,10 @@ impl ControlApp {
                 self.media_prev_btn.set_sensitive(st.can_prev);
                 self.media_next_btn.set_sensitive(st.can_next);
 
-                self.media_shuffle_state.set(st.shuffle);
-                if st.shuffle {
-                    self.media_shuffle_btn.add_css_class("is-active");
-                } else {
-                    self.media_shuffle_btn.remove_css_class("is-active");
-                }
-
-                *self.media_loop_state.borrow_mut() = st.loop_status.clone();
-                if st.loop_status != "None" {
-                    self.media_repeat_btn.add_css_class("is-active");
-                } else {
-                    self.media_repeat_btn.remove_css_class("is-active");
-                }
-                self.media_repeat_icon.set_icon_name(Some(
-                    if st.loop_status == "Track" {
-                        "media-playlist-repeat-song-symbolic"
-                    } else {
-                        "media-playlist-repeat-symbolic"
-                    },
-                ));
-
                 if *self.last_art_path.borrow() != st.art_path {
                     *self.last_art_path.borrow_mut() = st.art_path.clone();
                     if let Some(ref p) = st.art_path
-                        && let Some(tex) = load_square_cover_texture(p, 58)
+                        && let Some(tex) = load_square_cover_texture(p, 60)
                     {
                         self.media_cover_pic.set_paintable(Some(&tex));
                         self.media_cover_pic.set_visible(true);
@@ -1095,10 +1095,12 @@ impl ControlApp {
                     }
                 }
                 self.media_card.set_visible(true);
+                self.media_marquee.set_running(self.is_open());
             }
             None => {
                 *self.media_bus.borrow_mut() = None;
                 self.media_card.set_visible(false);
+                self.media_marquee.set_running(false);
             }
         }
     }
