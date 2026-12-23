@@ -423,6 +423,7 @@ fn build_ui(app: &adw::Application) {
     route_btn.add_css_class("is-laptop");
     {
         let aol = Rc::clone(&audio_on_laptop);
+        let ac = Rc::clone(&active_call_ref);
         route_btn.connect_clicked(move |b| {
             let next = !aol.get();
             aol.set(next);
@@ -432,6 +433,10 @@ fn build_ui(app: &adw::Application) {
             } else {
                 b.remove_css_class("is-laptop");
                 b.set_label(tr("Phone speaker", "Телефон"));
+            }
+            if ac.borrow().is_some() {
+                let flag = if next { "1" } else { "0" };
+                ipc::send(ipc::SOCK_CONNECT, &format!("call-audio:{flag}"));
             }
         });
     }
