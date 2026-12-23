@@ -327,9 +327,12 @@ pub fn build_language_panel() -> GtkBox {
     let layout_choices: &[(&str, &str)] = &[
         ("us", "English (US)"),
         ("ua", "Ukrainian (Українська)"),
+        ("br", "Portuguese (Brazil · ABNT2)"),
         ("pl", "Polish (Polski)"),
+        ("cz", "Czech (Čeština)"),
         ("de", "German (Deutsch)"),
         ("fr", "French (Français)"),
+        ("fi", "Finnish (Suomi)"),
         ("es", "Spanish (Español)"),
     ];
 

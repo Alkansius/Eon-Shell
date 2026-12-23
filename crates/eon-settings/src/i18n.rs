@@ -13,6 +13,7 @@ pub enum Lang {
     De,
     Fr,
     Cs,
+    Pt,
 }
 
 static ACTIVE_LANG: OnceLock<Lang> = OnceLock::new();
@@ -41,6 +42,7 @@ fn detect_lang() -> Lang {
                 "de" => Lang::De,
                 "fr" => Lang::Fr,
                 "cs" | "cz" => Lang::Cs,
+                "pt" => Lang::Pt,
                 _ => Lang::En,
             };
         }
@@ -58,6 +60,7 @@ pub fn tr(s: &str) -> &str {
         Lang::De => tr_de(s),
         Lang::Fr => tr_fr(s),
         Lang::Cs => tr_cs(s),
+        Lang::Pt => tr_pt(s),
     }
 }
 
@@ -468,6 +471,65 @@ fn tr_cs(s: &str) -> &str {
         "Suspend" => "Uspat",
         "Reboot" => "Restartovat",
         "Power Off" => "Vypnout",
+        _ => s,
+    }
+}
+
+fn tr_pt(s: &str) -> &str {
+    match s {
+        "Settings" => "Configurações",
+        "All Settings" => "Todas as configurações",
+        "Search settings…" => "Pesquisar configurações…",
+        "Personal" => "Pessoal",
+        "Hardware" => "Hardware",
+        "Network & Wireless" => "Rede e conexões",
+        "Administration" => "Administração",
+        "Desktop" => "Área de trabalho",
+        "Applications" => "Aplicativos",
+        "Language & Region" => "Idioma e região",
+        "Notifications" => "Notificações",
+        "Displays" => "Telas",
+        "Sound" => "Som",
+        "Keyboard" => "Teclado",
+        "Mouse & Touchpad" => "Mouse e touchpad",
+        "Power" => "Energia",
+        "Network & Wi-Fi" => "Rede e Wi-Fi",
+        "My Phone" => "Meu telefone",
+        "Date & Time" => "Data e hora",
+        "User Accounts" => "Contas de usuário",
+        "System" => "Sistema",
+        "Accent Color" => "Cor de destaque",
+        "Wallpaper" => "Papel de parede",
+        "Add Picture…" => "Adicionar imagem…",
+        "Keyboard Layouts" => "Layouts de teclado",
+        "Layout Switch Shortcut" => "Atalho para trocar layout",
+        "Switch Input Source" => "Alternar fonte de entrada",
+        "Region" => "Região",
+        "System Locale" => "Idioma do sistema",
+        "Screen & Sleep" => "Tela e suspensão",
+        "Screen Blank" => "Desligar tela",
+        "Sleep on Battery" => "Suspender na bateria",
+        "Sleep on AC Power" => "Suspender na tomada",
+        "System Updates" => "Atualizações do sistema",
+        "Check for Updates" => "Verificar atualizações",
+        "Update System" => "Atualizar sistema",
+        "About This Device" => "Sobre este dispositivo",
+        "Operating System" => "Sistema operacional",
+        "Desktop Environment" => "Ambiente gráfico",
+        "Linux Kernel" => "Kernel Linux",
+        "Processor" => "Processador",
+        "Memory" => "Memória",
+        "Profile Avatar" => "Avatar do perfil",
+        "Change Avatar…" => "Alterar avatar…",
+        "Remove" => "Remover",
+        "Apply & Save" => "Aplicar e salvar",
+        "Connect" => "Conectar",
+        "Disconnect" => "Desconectar",
+        "Cancel" => "Cancelar",
+        "Lock" => "Bloquear",
+        "Suspend" => "Suspender",
+        "Reboot" => "Reiniciar",
+        "Power Off" => "Desligar",
         _ => s,
     }
 }
