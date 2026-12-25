@@ -324,6 +324,7 @@ window.eon-banner-window {
     background-color: transparent;
     border-radius: 0 0 3px 0;
     box-shadow: 0 5px 18px rgba(0, 0, 0, 0.38);
+    min-height: 64px;
 }
 
 .eon-banner-card {
@@ -371,7 +372,7 @@ window.eon-banner-window {
 }
 
 .eon-banner-sys-body {
-    padding: 0 10px 0 12px;
+    padding: 8px 10px 8px 12px;
 }
 
 .eon-banner-msg-wrap {

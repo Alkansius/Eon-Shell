@@ -117,11 +117,36 @@ fn read_connect_state() -> Option<ConnectStateFile> {
     serde_json::from_str(&raw).ok()
 }
 
+fn cache_path(name: &str) -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
+        && !xdg.trim().is_empty()
+    {
+        return Some(PathBuf::from(xdg).join("eon-de").join(name));
+    }
+    let home = std::env::var("HOME").ok()?;
+    if home.trim().is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(home).join(".cache/eon-de").join(name))
+}
+
 fn read_phone_data() -> PhoneDataFile {
-    fs::read_to_string(runtime_path("eon-connect-phone.json"))
+    let rt = runtime_path("eon-connect-phone.json");
+    if let Some(data) = fs::read_to_string(&rt)
         .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+        .and_then(|raw| serde_json::from_str::<PhoneDataFile>(&raw).ok())
+        && (!data.contacts.is_empty() || !data.history.is_empty())
+    {
+        return data;
+    }
+    if let Some(cp) = cache_path("eon-connect-phone.json")
+        && let Some(data) = fs::read_to_string(cp)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<PhoneDataFile>(&raw).ok())
+    {
+        return data;
+    }
+    PhoneDataFile::default()
 }
 
 fn make_avatar_widget(display_name: &str, avatar_path: Option<&str>, size: i32) -> GtkBox {

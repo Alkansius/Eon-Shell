@@ -25,10 +25,11 @@ use libadwaita as adw;
 use crate::{CallItem, NotifItem};
 
 const BANNER_HEIGHT: i32 = 64;
+const BANNER_MIN_WIDTH: i32 = 360;
+const BANNER_MAX_WIDTH: i32 = 680;
 const BANNER_SYS_WIDTH: i32 = 388;
 const BANNER_RICH_WIDTH: i32 = 420;
 const SHADOW_PAD_RIGHT: i32 = 16;
-const SHADOW_PAD_BOTTOM: i32 = 18;
 const SLIDE_MS: u32 = 300;
 const MSG_AUTO_HIDE_SECS: u64 = 8;
 
@@ -315,6 +316,7 @@ impl TopBanner {
         let avatar_slot = gtk4::Box::new(Orientation::Horizontal, 0);
         avatar_slot.add_css_class("eon-banner-avatar-slot");
         avatar_slot.set_size_request(BANNER_HEIGHT, BANNER_HEIGHT);
+        avatar_slot.set_valign(Align::Fill);
         avatar_slot.set_overflow(Overflow::Hidden);
         avatar_slot.append(&avatar_pic);
         avatar_slot.append(&avatar_fallback_box);
@@ -387,9 +389,9 @@ impl TopBanner {
         msg_body.set_xalign(0.0);
         msg_body.set_wrap(true);
         msg_body.set_wrap_mode(pango::WrapMode::WordChar);
-        msg_body.set_lines(3);
+        msg_body.set_lines(4);
         msg_body.set_width_chars(24);
-        msg_body.set_max_width_chars(28);
+        msg_body.set_max_width_chars(46);
         msg_body.set_ellipsize(pango::EllipsizeMode::End);
 
         let msg_preview_box = gtk4::Box::new(Orientation::Vertical, 0);
@@ -433,7 +435,7 @@ impl TopBanner {
         sys_app_lbl.set_halign(Align::Start);
         sys_app_lbl.set_valign(Align::Center);
         sys_app_lbl.set_ellipsize(pango::EllipsizeMode::End);
-        sys_app_lbl.set_max_width_chars(14);
+        sys_app_lbl.set_max_width_chars(24);
 
         let sys_text_lbl = Label::new(None);
         sys_text_lbl.add_css_class("eon-banner-sys-text");
@@ -443,7 +445,7 @@ impl TopBanner {
         sys_text_lbl.set_xalign(0.0);
         sys_text_lbl.set_wrap(true);
         sys_text_lbl.set_wrap_mode(pango::WrapMode::WordChar);
-        sys_text_lbl.set_lines(2);
+        sys_text_lbl.set_lines(3);
         sys_text_lbl.set_ellipsize(pango::EllipsizeMode::End);
 
         let sys_page = gtk4::Box::new(Orientation::Horizontal, 18);
@@ -507,6 +509,7 @@ impl TopBanner {
 
         let card_frame = gtk4::Box::new(Orientation::Horizontal, 0);
         card_frame.add_css_class("eon-banner-frame");
+        card_frame.set_valign(Align::Start);
         card_frame.set_size_request(BANNER_SYS_WIDTH, BANNER_HEIGHT);
         card_frame.append(&card_overlay);
 
@@ -519,14 +522,11 @@ impl TopBanner {
             .child(&card_frame)
             .build();
 
-        // Outer frame holds fixed size so the Wayland surface never resizes mid-animation
-        // and the soft drop shadow renders cleanly without clipping.
+        // Outer frame holds width + shadow padding so the soft drop shadow renders cleanly
+        // without clipping while allowing vertical expansion when long text wraps.
         let outer = gtk4::Box::new(Orientation::Horizontal, 0);
         outer.add_css_class("eon-banner-outer");
-        outer.set_size_request(
-            BANNER_SYS_WIDTH + SHADOW_PAD_RIGHT,
-            BANNER_HEIGHT + SHADOW_PAD_BOTTOM,
-        );
+        outer.set_size_request(BANNER_SYS_WIDTH + SHADOW_PAD_RIGHT, -1);
         outer.set_halign(Align::Start);
         outer.set_valign(Align::Start);
         outer.append(&revealer);
@@ -837,10 +837,28 @@ impl TopBanner {
         self.avatar_fallback_box.set_visible(true);
     }
 
+    fn compute_sys_banner_width(&self, app_label: &str, text: &str) -> i32 {
+        let max_w = self
+            .window
+            .native()
+            .and_then(|n| n.surface())
+            .and_then(|s| Display::default().and_then(|d| d.monitor_at_surface(&s)))
+            .or_else(|| {
+                Display::default()
+                    .and_then(|d| d.monitors().item(0))
+                    .and_then(|o| o.downcast::<gtk4::gdk::Monitor>().ok())
+            })
+            .map(|m| (m.geometry().width() - 160).clamp(BANNER_SYS_WIDTH, BANNER_MAX_WIDTH))
+            .unwrap_or(BANNER_MAX_WIDTH);
+        let app_chars = app_label.chars().count().min(24) as i32;
+        let text_chars = text.chars().count() as i32;
+        let estimated = 64 + 22 + 28 + 18 + (app_chars * 8) + (text_chars * 8);
+        estimated.clamp(BANNER_SYS_WIDTH.max(BANNER_MIN_WIDTH), max_w)
+    }
+
     fn set_banner_width(&self, width: i32) {
         self.card_frame.set_size_request(width, BANNER_HEIGHT);
-        self.outer
-            .set_size_request(width + SHADOW_PAD_RIGHT, BANNER_HEIGHT + SHADOW_PAD_BOTTOM);
+        self.outer.set_size_request(width + SHADOW_PAD_RIGHT, -1);
     }
 
     fn reveal(&self) {
@@ -1014,7 +1032,13 @@ impl TopBanner {
                 item.app.clone()
             };
 
-            self.set_banner_width(BANNER_RICH_WIDTH);
+            let body_len = body.chars().count() as i32;
+            let msg_w = if body_len > 45 {
+                (BANNER_RICH_WIDTH + (body_len - 45) * 4).clamp(BANNER_RICH_WIDTH, 560)
+            } else {
+                BANNER_RICH_WIDTH
+            };
+            self.set_banner_width(msg_w);
             self.avatar_fallback_icon.set_icon_name(Some("eon-sailfish"));
             self.avatar_fallback_icon.set_pixel_size(34);
             self.set_avatar(&sender, item.avatar_path.as_deref());
@@ -1056,7 +1080,8 @@ impl TopBanner {
                 String::new()
             };
 
-            self.set_banner_width(BANNER_SYS_WIDTH);
+            let width = self.compute_sys_banner_width(&app_label, &text);
+            self.set_banner_width(width);
             self.set_app_icon_slot(&item);
             self.sys_app_lbl.set_text(&app_label);
             self.sys_text_lbl.set_text(&text);

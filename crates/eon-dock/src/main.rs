@@ -321,7 +321,6 @@ struct DragReorderState {
 struct DockAppsState {
     pinned_fixed: Fixed,
     running_box: gtk4::Box,
-    divider: gtk4::Box,
     pinned_ids: Rc<RefCell<Vec<String>>>,
     pinned_slots: Rc<RefCell<Vec<PinnedSlot>>>,
     drag: Rc<RefCell<DragReorderState>>,
@@ -751,8 +750,6 @@ impl DockAppsState {
 
         let has_unpinned = !groups.is_empty();
         self.running_box.set_visible(has_unpinned);
-        self.divider
-            .set_visible(has_unpinned && !pinned_ids.is_empty());
 
         for (_, group_wins) in groups {
             let first = &group_wins[0];
@@ -1050,11 +1047,6 @@ fn build_ui(app: &adw::Application) {
     running_box.set_halign(Align::Fill);
     running_box.set_visible(false);
 
-    let divider = gtk4::Box::new(Orientation::Horizontal, 0);
-    divider.add_css_class("eon-dock-divider");
-    divider.set_halign(Align::Center);
-    divider.set_visible(false);
-
     let pinned_fixed = Fixed::new();
     pinned_fixed.add_css_class("eon-dock-apps");
     pinned_fixed.set_halign(Align::Fill);
@@ -1067,7 +1059,6 @@ fn build_ui(app: &adw::Application) {
     scroll_content.set_hexpand(true);
     scroll_content.append(&spacer);
     scroll_content.append(&running_box);
-    scroll_content.append(&divider);
     scroll_content.append(&pinned_fixed);
 
     let apps_scroll = ScrolledWindow::builder()
@@ -1088,7 +1079,6 @@ fn build_ui(app: &adw::Application) {
     let dock_apps = DockAppsState {
         pinned_fixed,
         running_box,
-        divider,
         pinned_ids: Rc::new(RefCell::new(Vec::new())),
         pinned_slots: Rc::new(RefCell::new(Vec::new())),
         drag: Rc::new(RefCell::new(DragReorderState::default())),
