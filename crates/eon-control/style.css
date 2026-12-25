@@ -212,7 +212,6 @@ button.eon-cc-clear-btn:hover {
 
 .eon-cc-notif-icon {
     color: @eon_accent_bright;
-    -gtk-icon-style: symbolic;
 }
 
 .eon-cc-notif-app {
@@ -303,7 +302,7 @@ button.eon-cc-call-btn.is-hangup:hover {
     background-color: #ff2e63;
 }
 
-/* Top-left dock slide-out Call & Message Banner (Figma design) */
+/* Top-left dock slide-out notification banner (unified Sailfish Ambience frosted glass) */
 window.eon-banner-window {
     background-color: transparent;
     background-image: none;
@@ -312,24 +311,41 @@ window.eon-banner-window {
 
 .eon-banner-outer {
     background-color: transparent;
-    padding: 0 12px 14px 0;
+    padding: 0 16px 18px 0;
+}
+
+.eon-banner-frame {
+    background-color: transparent;
+    border-radius: 0 0 3px 0;
+    box-shadow: 0 5px 18px rgba(0, 0, 0, 0.38);
 }
 
 .eon-banner-card {
-    background-color: rgba(20, 27, 35, 0.76);
-    border-right: 1px solid rgba(255, 255, 255, 0.10);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 0;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    background-color: rgba(24, 34, 42, 0.56);
+    border-right: 1px solid rgba(255, 255, 255, 0.14);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 0 0 3px 0;
+    box-shadow: none;
     font-family: "Inter", "DejaVu Sans", sans-serif;
 }
 
 .eon-banner-avatar-slot {
-    background-color: #16212b;
+    background-color: rgba(34, 72, 84, 0.28);
+    border: 1.5px solid @eon_accent;
     border-radius: 0;
 }
 
+.eon-banner-avatar-slot.is-photo {
+    background-color: #16212b;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
 .eon-banner-avatar-fallback {
+    background-color: transparent;
+    background-image: none;
+}
+
+.eon-banner-avatar-fallback.is-initial {
     background-image: linear-gradient(145deg, #164e63 0%, #0f293a 100%);
 }
 
@@ -343,6 +359,10 @@ window.eon-banner-window {
     padding: 0 10px 0 14px;
 }
 
+.eon-banner-sys-body {
+    padding: 0 10px 0 12px;
+}
+
 .eon-banner-msg-wrap {
     padding: 6px 6px 6px 10px;
 }
@@ -350,7 +370,13 @@ window.eon-banner-window {
 .eon-banner-name {
     font-size: 14px;
     font-weight: 500;
-    color: #f1f5f9;
+    color: #ffffff;
+}
+
+.eon-banner-sys-text {
+    font-size: 13.5px;
+    font-weight: 400;
+    color: rgba(232, 238, 244, 0.80);
 }
 
 .eon-banner-sub {
@@ -435,8 +461,8 @@ entry.eon-banner-reply-entry {
 }
 
 button.eon-banner-grip-btn {
-    min-width: 22px;
-    padding: 0 6px;
+    min-width: 24px;
+    padding: 0 10px 0 6px;
     border-radius: 0;
     border: none;
     background-color: transparent;
@@ -452,7 +478,7 @@ button.eon-banner-grip-btn:hover {
     min-width: 2px;
     min-height: 24px;
     border-radius: 1px;
-    background-color: rgba(241, 245, 249, 0.85);
+    background-color: rgba(248, 250, 252, 0.92);
 }
 
 /* EON Control Center Media Widget (Figma Mockup: compact inset bar aligned with cards, flush cover art) */

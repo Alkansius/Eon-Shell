@@ -1,20 +1,22 @@
-//! Top-left dock slide-out banner for incoming Sailfish OS calls and messages.
-//! Matches the EON-DE Figma design: emerges horizontally right beside the top of the
-//! left dock (`height: 64px`, sharp edges, frosted obsidian glass, full-bleed left avatar,
-//! emerald `Answer` & crimson `Decline` pill buttons, recessed message preview, and
-//! signature double vertical bar `||` handle on the right edge).
+//! Top-left dock slide-out banner for system/app notifications, Sailfish OS messages, and calls.
+//! Unified Sailfish Ambience frosted glass seamlessly extending from the left Dock:
+//! `64px` high, `64×64` accent-framed left square tile with full-color app icon (or contact photo),
+//! clean single-row `App Name` + `Message` layout for system notifications, and twin vertical bar
+//! `||` dismiss handle on the right edge.
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 
 use eon_core::ipc;
-use gtk4::gdk::Key;
+use gtk4::gdk::{Display, Key};
+use gtk4::gio::prelude::AppInfoExt;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Button, ContentFit, Entry, EventControllerKey, EventControllerMotion, Image, Label,
-    Orientation, Overflow, Picture, Revealer, RevealerTransitionType, Stack, StackTransitionType,
-    Window, pango,
+    Align, Button, ContentFit, DrawingArea, Entry, EventControllerKey, EventControllerMotion,
+    IconTheme, Image, Label, Orientation, Overflow, Overlay, Picture, Revealer,
+    RevealerTransitionType, Stack, StackTransitionType, Window, pango,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
@@ -22,17 +24,102 @@ use libadwaita as adw;
 use crate::{CallItem, NotifItem};
 
 const BANNER_HEIGHT: i32 = 64;
-const BANNER_WIDTH: i32 = 416;
+const BANNER_SYS_WIDTH: i32 = 388;
+const BANNER_RICH_WIDTH: i32 = 420;
 const SLIDE_MS: u32 = 220;
 const MSG_AUTO_HIDE_SECS: u64 = 8;
+
+pub(crate) fn resolve_notif_icon(item: &NotifItem, pixel_size: i32) -> Image {
+    let img = resolve_notif_icon_inner(item);
+    img.set_pixel_size(pixel_size);
+    img
+}
+
+fn resolve_notif_icon_inner(item: &NotifItem) -> Image {
+    let theme = Display::default().map(|d| IconTheme::for_display(&d));
+
+    // 1. Direct icon name from D-Bus app_icon or icon-name hint
+    if let Some(ref icon_name) = item.icon {
+        let trimmed = icon_name.trim();
+        if !trimmed.is_empty()
+            && let Some(ref th) = theme
+            && th.has_icon(trimmed)
+        {
+            return Image::from_icon_name(trimmed);
+        }
+    }
+
+    // 2. Look up matching .desktop entry via eon_core::pins
+    for candidate in [item.icon.as_deref(), Some(item.app.as_str())]
+        .into_iter()
+        .flatten()
+    {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(desktop_id) = eon_core::pins::resolve_desktop_id_for_app_id(trimmed)
+            && let Some(info) = eon_core::pins::find_app_info(&desktop_id)
+            && let Some(gicon) = info.icon()
+        {
+            return Image::from_gicon(&gicon);
+        }
+    }
+
+    // 3. Keyword fallback for common apps & system notifications
+    let hay = format!("{} {}", item.app, item.icon.as_deref().unwrap_or("")).to_lowercase();
+    let fallback = if hay.contains("files") || hay.contains("nautilus") || hay.contains("файли") {
+        "system-file-manager"
+    } else if hay.contains("firefox")
+        || hay.contains("browser")
+        || hay.contains("браузер")
+        || hay.contains("web")
+    {
+        "firefox"
+    } else if hay.contains("music") || hay.contains("amberol") || hay.contains("музика") {
+        "eon-music"
+    } else if hay.contains("sailfish")
+        || hay.contains("connect")
+        || hay.contains("phone")
+        || hay.contains("телефон")
+    {
+        "eon-sailfish"
+    } else if hay.contains("terminal") || hay.contains("ptyxis") || hay.contains("термінал") {
+        "utilities-terminal"
+    } else if hay.contains("settings") || hay.contains("налаштування") {
+        "preferences-system"
+    } else if hay.contains("battery") || hay.contains("power") || hay.contains("живлення") {
+        "battery-good"
+    } else if hay.contains("bluetooth") {
+        "bluetooth"
+    } else if hay.contains("screenshot") || hay.contains("знімок") {
+        "camera-photo"
+    } else if hay.contains("update") || hay.contains("оновлення") {
+        "system-software-update"
+    } else if hay.contains("chat")
+        || hay.contains("message")
+        || hay.contains("telegram")
+        || hay.contains("sms")
+        || hay.contains("повідомл")
+    {
+        "mail-unread"
+    } else {
+        "preferences-system-notifications"
+    };
+
+    Image::from_icon_name(fallback)
+}
 
 #[derive(Clone)]
 pub struct TopBanner {
     window: Window,
     revealer: Revealer,
+    card_frame: gtk4::Box,
+    ambience_bg: DrawingArea,
     stack: Stack,
 
-    // Shared left avatar slot (76x64 full-bleed edge-to-edge)
+    // Shared left icon/avatar slot (64x64 square tile matching dock height)
+    avatar_slot: gtk4::Box,
     avatar_pic: Picture,
     avatar_fallback_box: gtk4::Box,
     avatar_fallback_icon: Image,
@@ -47,13 +134,17 @@ pub struct TopBanner {
     active_call: Rc<RefCell<Option<CallItem>>>,
     call_elapsed_secs: Rc<Cell<u32>>,
 
-    // Mode 2: Incoming message view
+    // Mode 2: Phone incoming message view (with quick-reply)
     msg_sender: Label,
     msg_body: Label,
     msg_answer_btn: Button,
     msg_reply_row: gtk4::Box,
     msg_reply_entry: Entry,
     active_notif: Rc<RefCell<Option<NotifItem>>>,
+
+    // Mode 3: System / app notification view (compact single-row mockup layout)
+    sys_app_lbl: Label,
+    sys_text_lbl: Label,
 
     // Auto-hide & hover tracking
     hovered: Rc<Cell<bool>>,
@@ -77,19 +168,19 @@ impl TopBanner {
             window.set_anchor(Edge::Top, true);
             window.set_anchor(Edge::Left, true);
             window.set_margin(Edge::Top, 0);
-            // Dock already reserves its 60px exclusive zone, so margin 0 sits flush against the dock!
+            // Dock already reserves its 62px exclusive zone, so margin 0 sits flush against the dock.
             window.set_margin(Edge::Left, 0);
             window.set_exclusive_zone(0);
             window.set_keyboard_mode(KeyboardMode::None);
         }
 
-        // Full-bleed left avatar tile (76x64, crisp edge-to-edge like Figma mockup)
+        // Left square icon/avatar tile (64x64)
         let avatar_pic = Picture::new();
         avatar_pic.set_content_fit(ContentFit::Cover);
-        avatar_pic.set_size_request(76, BANNER_HEIGHT);
+        avatar_pic.set_size_request(BANNER_HEIGHT, BANNER_HEIGHT);
         avatar_pic.set_visible(false);
 
-        let avatar_fallback_icon = Image::from_icon_name("eon-sailfish");
+        let avatar_fallback_icon = Image::from_icon_name("system-file-manager");
         avatar_fallback_icon.set_pixel_size(34);
         avatar_fallback_icon.set_halign(Align::Center);
         avatar_fallback_icon.set_valign(Align::Center);
@@ -104,7 +195,7 @@ impl TopBanner {
 
         let avatar_fallback_box = gtk4::Box::new(Orientation::Vertical, 0);
         avatar_fallback_box.add_css_class("eon-banner-avatar-fallback");
-        avatar_fallback_box.set_size_request(76, BANNER_HEIGHT);
+        avatar_fallback_box.set_size_request(BANNER_HEIGHT, BANNER_HEIGHT);
         avatar_fallback_box.set_halign(Align::Fill);
         avatar_fallback_box.set_valign(Align::Fill);
         avatar_fallback_box.set_vexpand(true);
@@ -113,12 +204,12 @@ impl TopBanner {
 
         let avatar_slot = gtk4::Box::new(Orientation::Horizontal, 0);
         avatar_slot.add_css_class("eon-banner-avatar-slot");
-        avatar_slot.set_size_request(76, BANNER_HEIGHT);
+        avatar_slot.set_size_request(BANNER_HEIGHT, BANNER_HEIGHT);
         avatar_slot.set_overflow(Overflow::Hidden);
         avatar_slot.append(&avatar_pic);
         avatar_slot.append(&avatar_fallback_box);
 
-        // === MODE 1: CALL VIEW (Avatar | Name | [Answer] [Decline] | ||) ===
+        // === MODE 1: CALL VIEW (Icon/Avatar | Name | [Answer] [Decline] | ||) ===
         let call_name = Label::new(Some("Incoming Call"));
         call_name.add_css_class("eon-banner-name");
         call_name.set_halign(Align::Start);
@@ -161,7 +252,7 @@ impl TopBanner {
         call_page.append(&call_mute_btn);
         call_page.append(&call_decline_btn);
 
-        // === MODE 2: MESSAGE VIEW (Avatar | Sender + [Answer] | [Message box] | ||) ===
+        // === MODE 2: PHONE MESSAGE VIEW (Avatar | Sender + [Answer] | Message text | ||) ===
         let msg_sender = Label::new(Some("Message"));
         msg_sender.add_css_class("eon-banner-name");
         msg_sender.set_halign(Align::Start);
@@ -203,7 +294,6 @@ impl TopBanner {
         msg_top_row.append(&msg_left_col);
         msg_top_row.append(&msg_preview_box);
 
-        // Optional inline quick-reply bar when user clicks "Answer" on a message
         let msg_reply_entry = Entry::builder()
             .placeholder_text("Reply to message…")
             .hexpand(true)
@@ -227,6 +317,32 @@ impl TopBanner {
         msg_page.append(&msg_top_row);
         msg_page.append(&msg_reply_row);
 
+        // === MODE 3: SYSTEM / APP NOTIFICATION VIEW (Icon | App Name   Message | ||) ===
+        let sys_app_lbl = Label::new(None);
+        sys_app_lbl.add_css_class("eon-banner-name");
+        sys_app_lbl.set_halign(Align::Start);
+        sys_app_lbl.set_valign(Align::Center);
+        sys_app_lbl.set_ellipsize(pango::EllipsizeMode::End);
+        sys_app_lbl.set_max_width_chars(14);
+
+        let sys_text_lbl = Label::new(None);
+        sys_text_lbl.add_css_class("eon-banner-sys-text");
+        sys_text_lbl.set_halign(Align::Start);
+        sys_text_lbl.set_valign(Align::Center);
+        sys_text_lbl.set_hexpand(true);
+        sys_text_lbl.set_xalign(0.0);
+        sys_text_lbl.set_wrap(true);
+        sys_text_lbl.set_wrap_mode(pango::WrapMode::WordChar);
+        sys_text_lbl.set_lines(2);
+        sys_text_lbl.set_ellipsize(pango::EllipsizeMode::End);
+
+        let sys_page = gtk4::Box::new(Orientation::Horizontal, 18);
+        sys_page.add_css_class("eon-banner-sys-body");
+        sys_page.set_hexpand(true);
+        sys_page.set_valign(Align::Center);
+        sys_page.append(&sys_app_lbl);
+        sys_page.append(&sys_text_lbl);
+
         let stack = Stack::builder()
             .transition_type(StackTransitionType::Crossfade)
             .transition_duration(140)
@@ -235,8 +351,9 @@ impl TopBanner {
             .build();
         stack.add_named(&call_page, Some("call"));
         stack.add_named(&msg_page, Some("msg"));
+        stack.add_named(&sys_page, Some("sys"));
 
-        // Signature right-edge double vertical bar grip `||` (click to dismiss)
+        // Right-edge twin vertical bar dismiss handle `||`
         let grip_bar1 = gtk4::Box::new(Orientation::Vertical, 0);
         grip_bar1.add_css_class("eon-banner-grip-bar");
         let grip_bar2 = gtk4::Box::new(Orientation::Vertical, 0);
@@ -257,19 +374,34 @@ impl TopBanner {
 
         let card = gtk4::Box::new(Orientation::Horizontal, 0);
         card.add_css_class("eon-banner-card");
-        card.set_size_request(BANNER_WIDTH, BANNER_HEIGHT);
+        card.set_hexpand(true);
+        card.set_vexpand(true);
         card.append(&avatar_slot);
         card.append(&stack);
         card.append(&dismiss_handle);
+
+        // Unified Sailfish Ambience frosted-glass backdrop aligned seamlessly with the Dock
+        let ambience_bg = crate::build_ambience_backdrop();
+        let card_overlay = Overlay::new();
+        card_overlay.set_overflow(Overflow::Hidden);
+        card_overlay.set_hexpand(true);
+        card_overlay.set_vexpand(true);
+        card_overlay.set_child(Some(&ambience_bg));
+        card_overlay.add_overlay(&card);
+
+        let card_frame = gtk4::Box::new(Orientation::Horizontal, 0);
+        card_frame.add_css_class("eon-banner-frame");
+        card_frame.set_size_request(BANNER_SYS_WIDTH, BANNER_HEIGHT);
+        card_frame.append(&card_overlay);
 
         let revealer = Revealer::builder()
             .transition_type(RevealerTransitionType::SlideRight)
             .transition_duration(SLIDE_MS)
             .reveal_child(false)
-            .child(&card)
+            .child(&card_frame)
             .build();
 
-        // Outer frame with subtle drop-shadow margin so shadow renders without clipping
+        // Outer frame provides padding so soft drop shadow renders cleanly without clipping
         let outer = gtk4::Box::new(Orientation::Horizontal, 0);
         outer.add_css_class("eon-banner-outer");
         outer.append(&revealer);
@@ -278,7 +410,10 @@ impl TopBanner {
         let banner = Self {
             window,
             revealer,
+            card_frame,
+            ambience_bg,
             stack,
+            avatar_slot,
             avatar_pic,
             avatar_fallback_box,
             avatar_fallback_icon,
@@ -296,6 +431,8 @@ impl TopBanner {
             msg_reply_row: msg_reply_row.clone(),
             msg_reply_entry: msg_reply_entry.clone(),
             active_notif: Rc::new(RefCell::new(None)),
+            sys_app_lbl,
+            sys_text_lbl,
             hovered: Rc::new(Cell::new(false)),
             replying: Rc::new(Cell::new(false)),
             hide_gen: Rc::new(Cell::new(0)),
@@ -312,14 +449,14 @@ impl TopBanner {
             }
         });
 
-        // Hover tracking pauses auto-hide for incoming messages
+        // Hover tracking pauses auto-hide for system & message notifications
         let motion = EventControllerMotion::new();
         let hov_enter = Rc::clone(&banner.hovered);
         motion.connect_enter(move |_, _, _| hov_enter.set(true));
         let b_leave = banner.clone();
         motion.connect_leave(move |_| {
             b_leave.hovered.set(false);
-            if b_leave.stack.visible_child_name().as_deref() == Some("msg")
+            if matches!(b_leave.stack.visible_child_name().as_deref(), Some("msg" | "sys"))
                 && !b_leave.replying.get()
             {
                 b_leave.schedule_msg_autohide();
@@ -458,18 +595,25 @@ impl TopBanner {
         banner
     }
 
+    pub fn queue_ambience_redraw(&self) {
+        self.ambience_bg.queue_draw();
+    }
+
     fn set_avatar(&self, display_name: &str, avatar_path: Option<&str>) {
         if let Some(p) = avatar_path
             && !p.trim().is_empty()
-            && std::path::Path::new(p).is_file()
+            && Path::new(p).is_file()
         {
             self.avatar_pic.set_filename(Some(p));
             self.avatar_pic.set_visible(true);
             self.avatar_fallback_box.set_visible(false);
+            self.avatar_fallback_box.remove_css_class("is-initial");
+            self.avatar_slot.add_css_class("is-photo");
             return;
         }
         self.avatar_pic.set_visible(false);
         self.avatar_fallback_box.set_visible(true);
+        self.avatar_slot.remove_css_class("is-photo");
         let initial = display_name
             .trim()
             .chars()
@@ -480,13 +624,56 @@ impl TopBanner {
             self.avatar_fallback_icon.set_visible(false);
             self.avatar_initial.set_text(&ch);
             self.avatar_initial.set_visible(true);
+            self.avatar_fallback_box.add_css_class("is-initial");
         } else {
             self.avatar_initial.set_visible(false);
+            self.avatar_fallback_box.remove_css_class("is-initial");
             self.avatar_fallback_icon.set_visible(true);
         }
     }
 
+    fn set_app_icon_slot(&self, item: &NotifItem) {
+        // Show image file if explicitly provided via avatar_path or file-path icon hint
+        let image_file = item
+            .avatar_path
+            .as_deref()
+            .filter(|p| !p.trim().is_empty() && Path::new(p).is_file())
+            .or_else(|| {
+                item.icon
+                    .as_deref()
+                    .filter(|p| p.contains('/') && Path::new(p).is_file())
+            });
+        if let Some(p) = image_file {
+            self.avatar_pic.set_filename(Some(p));
+            self.avatar_pic.set_visible(true);
+            self.avatar_fallback_box.set_visible(false);
+            self.avatar_fallback_box.remove_css_class("is-initial");
+            self.avatar_slot.add_css_class("is-photo");
+            return;
+        }
+
+        // Full-color app icon inside accent-framed 64×64 square tile (never letter initial)
+        self.avatar_pic.set_visible(false);
+        self.avatar_initial.set_visible(false);
+        self.avatar_fallback_box.remove_css_class("is-initial");
+        self.avatar_slot.remove_css_class("is-photo");
+
+        let resolved = resolve_notif_icon(item, 36);
+        if let Some(gicon) = resolved.gicon() {
+            self.avatar_fallback_icon.set_from_gicon(&gicon);
+        } else if let Some(name) = resolved.icon_name() {
+            self.avatar_fallback_icon.set_icon_name(Some(name.as_str()));
+        } else {
+            self.avatar_fallback_icon
+                .set_icon_name(Some("preferences-system-notifications"));
+        }
+        self.avatar_fallback_icon.set_pixel_size(36);
+        self.avatar_fallback_icon.set_visible(true);
+        self.avatar_fallback_box.set_visible(true);
+    }
+
     fn reveal(&self) {
+        self.ambience_bg.queue_draw();
         if gtk4_layer_shell::is_supported() {
             self.window.set_layer(Layer::Overlay);
         }
@@ -507,7 +694,7 @@ impl TopBanner {
 
     pub fn retract_message_only(&self) {
         if self.active_call.borrow().is_none()
-            && self.stack.visible_child_name().as_deref() == Some("msg")
+            && matches!(self.stack.visible_child_name().as_deref(), Some("msg" | "sys"))
         {
             self.retract();
         }
@@ -521,7 +708,7 @@ impl TopBanner {
             if b.hide_gen.get() != token {
                 return;
             }
-            if b.stack.visible_child_name().as_deref() == Some("msg")
+            if matches!(b.stack.visible_child_name().as_deref(), Some("msg" | "sys"))
                 && !b.hovered.get()
                 && !b.replying.get()
             {
@@ -547,6 +734,8 @@ impl TopBanner {
             .unwrap_or(&call.number)
             .to_string();
 
+        self.card_frame
+            .set_size_request(BANNER_RICH_WIDTH, BANNER_HEIGHT);
         self.set_avatar(&who, call.avatar_path.as_deref());
         self.call_name.set_text(&who);
 
@@ -592,34 +781,74 @@ impl TopBanner {
         if self.active_call.borrow().is_some() {
             return;
         }
-        let sender = if !item.title.trim().is_empty() {
-            item.title.clone()
-        } else if !item.app.trim().is_empty() {
-            item.app.clone()
-        } else {
-            "Sailfish OS".to_string()
-        };
-        let body = if !item.body.trim().is_empty() {
-            item.body.clone()
-        } else {
-            item.app.clone()
-        };
 
         let is_phone = item.source == "phone";
-        self.avatar_fallback_icon.set_icon_name(Some(if is_phone {
-            "eon-sailfish"
-        } else {
-            "preferences-system-notifications-symbolic"
-        }));
-        self.set_avatar(&sender, item.avatar_path.as_deref());
-        self.msg_sender.set_text(&sender);
-        self.msg_body.set_text(&body);
-        self.msg_answer_btn.set_visible(is_phone);
-        self.msg_reply_row.set_visible(false);
-        self.replying.set(false);
-        *self.active_notif.borrow_mut() = Some(item);
+        if is_phone {
+            let sender = if !item.title.trim().is_empty() {
+                item.title.clone()
+            } else if !item.app.trim().is_empty() {
+                item.app.clone()
+            } else {
+                "Sailfish OS".to_string()
+            };
+            let body = if !item.body.trim().is_empty() {
+                item.body.clone()
+            } else {
+                item.app.clone()
+            };
 
-        self.stack.set_visible_child_name("msg");
+            self.card_frame
+                .set_size_request(BANNER_RICH_WIDTH, BANNER_HEIGHT);
+            self.avatar_fallback_icon.set_icon_name(Some("eon-sailfish"));
+            self.avatar_fallback_icon.set_pixel_size(34);
+            self.set_avatar(&sender, item.avatar_path.as_deref());
+            self.msg_sender.set_text(&sender);
+            self.msg_body.set_text(&body);
+            self.msg_answer_btn.set_visible(true);
+            self.msg_reply_row.set_visible(false);
+            self.replying.set(false);
+            *self.active_notif.borrow_mut() = Some(item);
+
+            self.stack.set_visible_child_name("msg");
+        } else {
+            let raw_app = item.app.trim();
+            let raw_title = item.title.trim();
+            let raw_body = item.body.trim();
+
+            let app_lower = raw_app.to_ascii_lowercase();
+            let app_label = if !raw_app.is_empty()
+                && app_lower != "notify-send"
+                && app_lower != "system"
+            {
+                raw_app
+            } else {
+                raw_title
+            };
+
+            let text = if !raw_body.is_empty()
+                && !raw_title.is_empty()
+                && raw_title.to_lowercase() != app_label.to_lowercase()
+            {
+                format!("{raw_title} — {raw_body}")
+            } else if !raw_body.is_empty() {
+                raw_body.to_string()
+            } else {
+                raw_title.to_string()
+            };
+
+            self.card_frame
+                .set_size_request(BANNER_SYS_WIDTH, BANNER_HEIGHT);
+            self.set_app_icon_slot(&item);
+            self.sys_app_lbl.set_text(app_label);
+            self.sys_text_lbl.set_text(&text);
+            self.sys_text_lbl.set_visible(!text.is_empty());
+            self.msg_reply_row.set_visible(false);
+            self.replying.set(false);
+            *self.active_notif.borrow_mut() = Some(item);
+
+            self.stack.set_visible_child_name("sys");
+        }
+
         self.reveal();
         self.schedule_msg_autohide();
     }

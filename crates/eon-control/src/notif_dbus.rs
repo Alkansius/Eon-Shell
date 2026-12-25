@@ -93,8 +93,42 @@ where
                             .get::<String>()
                             .unwrap_or_else(|| "System".to_string());
                         let replaces_id = params.child_value(1).get::<u32>().unwrap_or(0);
+                        let app_icon = params.child_value(2).get::<String>().unwrap_or_default();
                         let summary = params.child_value(3).get::<String>().unwrap_or_default();
                         let body = params.child_value(4).get::<String>().unwrap_or_default();
+                        let hints = params.child_value(6);
+
+                        let mut hint_icon: Option<String> = None;
+                        let mut hint_image: Option<String> = None;
+                        let mut hint_desktop: Option<String> = None;
+                        for idx in 0..hints.n_children() {
+                            let entry = hints.child_value(idx);
+                            if entry.n_children() >= 2
+                                && let Some(k) = entry.child_value(0).get::<String>()
+                            {
+                                let v_wrap = entry.child_value(1);
+                                let inner = v_wrap.as_variant().unwrap_or(v_wrap);
+                                if let Some(s) = inner.get::<String>() {
+                                    let s = s.trim().to_string();
+                                    if !s.is_empty() {
+                                        match k.as_str() {
+                                            "image-path" | "image_path" => hint_image = Some(s),
+                                            "desktop-entry" => hint_desktop = Some(s),
+                                            "icon-name" => hint_icon = Some(s),
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        let resolved_icon = if !app_icon.trim().is_empty() {
+                            Some(app_icon.trim().to_string())
+                        } else {
+                            hint_icon.or(hint_desktop)
+                        };
+                        let resolved_avatar = hint_image
+                            .map(|p| p.strip_prefix("file://").unwrap_or(&p).to_string());
 
                         let id = if replaces_id != 0 {
                             replaces_id
@@ -117,7 +151,8 @@ where
                                 },
                                 title: summary,
                                 body,
-                                avatar_path: None,
+                                icon: resolved_icon,
+                                avatar_path: resolved_avatar,
                             });
                         }
 

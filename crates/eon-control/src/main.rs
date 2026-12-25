@@ -59,6 +59,8 @@ pub(crate) struct NotifItem {
     #[serde(default)]
     pub body: String,
     #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
     pub avatar_path: Option<String>,
 }
 
@@ -118,7 +120,7 @@ fn load_square_cover_texture(path: &str, size: i32) -> Option<Texture> {
     Some(Texture::for_pixbuf(&scaled))
 }
 
-fn build_ambience_backdrop() -> DrawingArea {
+pub(crate) fn build_ambience_backdrop() -> DrawingArea {
     let area = DrawingArea::new();
     area.set_hexpand(true);
     area.set_vexpand(true);
@@ -971,6 +973,10 @@ impl ControlApp {
         }
     }
 
+    fn queue_ambience_redraw(&self) {
+        self.ambience_bg.queue_draw();
+    }
+
     fn open(&self) {
         if self.revealer.reveals_child() {
             return;
@@ -1145,13 +1151,7 @@ impl ControlApp {
             }
 
             let top = gtk4::Box::new(Orientation::Horizontal, 6);
-            let icon_name = if item.source == "phone" {
-                "phone-symbolic"
-            } else {
-                "preferences-system-notifications-symbolic"
-            };
-            let ic = Image::from_icon_name(icon_name);
-            ic.set_pixel_size(13);
+            let ic = banner::resolve_notif_icon(&item, 18);
             ic.add_css_class("eon-cc-notif-icon");
 
             let app_lbl = Label::new(Some(if item.app.is_empty() {
@@ -1277,6 +1277,10 @@ fn build_ui(app: &adw::Application) {
             cc_ipc.open();
         }
         "close" => cc_ipc.close(),
+        "ambience:reload" => {
+            cc_ipc.queue_ambience_redraw();
+            banner_ipc.queue_ambience_redraw();
+        }
         "notif:clear" => cc_ipc.clear_notifications(),
         other if other.starts_with("notif:add:") => {
             if let Some(json) = other.strip_prefix("notif:add:")

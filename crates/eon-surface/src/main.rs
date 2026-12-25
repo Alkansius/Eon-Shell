@@ -282,6 +282,7 @@ fn generate_ambience_blur(path: &Path) {
         let _ = fs::rename(&tmp_path, &dst_path);
         reconfigure_eon_frame();
         eon_core::ipc::send(eon_core::ipc::SOCK_DOCK, "ambience:reload");
+        eon_core::ipc::send(eon_core::ipc::SOCK_CONTROL, "ambience:reload");
     }
 }
 
