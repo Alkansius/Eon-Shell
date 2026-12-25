@@ -678,8 +678,10 @@ impl DockAppsState {
             let title_ctx = tooltip.clone();
             rclick.connect_pressed(move |gesture, _, _, _| {
                 gesture.set_state(EventSequenceState::Claimed);
-                state_ctx.drag.borrow_mut().hold_gen =
-                    state_ctx.drag.borrow().hold_gen.wrapping_add(1);
+                {
+                    let mut d = state_ctx.drag.borrow_mut();
+                    d.hold_gen = d.hold_gen.wrapping_add(1);
+                }
                 let matched: Vec<ToplevelInfo> = state_ctx
                     .current_windows
                     .borrow()
