@@ -2,6 +2,7 @@
 //! Stays resident via `app.hold()` and listens on `$XDG_RUNTIME_DIR/eon-control.sock`.
 
 mod banner;
+mod i18n;
 mod mpris;
 mod notif_dbus;
 
@@ -455,7 +456,7 @@ impl ControlApp {
         });
 
         let (mute_btn, mute_btn_icon) =
-            make_round_badge(initial.volume_icon_name(), "Mute / Unmute");
+            make_round_badge(initial.volume_icon_name(), i18n::tr("Mute / Unmute"));
         mute_btn.connect_clicked(|_| telemetry::toggle_mute());
 
         let vol_row = gtk4::Box::new(Orientation::Horizontal, 10);
@@ -500,7 +501,7 @@ impl ControlApp {
         let cover_btn = Button::builder()
             .child(&cover_box)
             .has_frame(false)
-            .tooltip_text("Open Player")
+            .tooltip_text(i18n::tr("Open Player"))
             .build();
         cover_btn.add_css_class("eon-cc-media-raise");
 
@@ -530,11 +531,11 @@ impl ControlApp {
         };
 
         let (media_prev_btn, _) =
-            make_cc_media_ring("media-skip-backward-symbolic", "Previous", 14, false);
+            make_cc_media_ring("media-skip-backward-symbolic", i18n::tr("Previous"), 14, false);
         let (media_play_btn, media_play_icon) =
-            make_cc_media_ring("media-playback-start-symbolic", "Play / Pause", 15, true);
+            make_cc_media_ring("media-playback-start-symbolic", i18n::tr("Play / Pause"), 15, true);
         let (media_next_btn, _) =
-            make_cc_media_ring("media-skip-forward-symbolic", "Next", 14, false);
+            make_cc_media_ring("media-skip-forward-symbolic", i18n::tr("Next"), 14, false);
 
         let media_controls = gtk4::Box::new(Orientation::Horizontal, 16);
         media_controls.set_halign(Align::Center);
@@ -564,7 +565,7 @@ impl ControlApp {
         call_icon.set_pixel_size(34);
         call_icon.set_valign(Align::Center);
 
-        let call_title = Label::new(Some("Incoming Call"));
+        let call_title = Label::new(Some(i18n::tr("Incoming Call")));
         call_title.add_css_class("eon-cc-call-title");
         call_title.set_halign(Align::Start);
         call_title.set_ellipsize(pango::EllipsizeMode::End);
@@ -588,7 +589,7 @@ impl ControlApp {
         call_answer_laptop_ic.set_pixel_size(16);
         let call_answer_laptop_btn = Button::builder()
             .child(&call_answer_laptop_ic)
-            .tooltip_text("Answer on Laptop (Bluetooth HFP)")
+            .tooltip_text(i18n::tr("Answer on Laptop (Bluetooth HFP)"))
             .has_frame(false)
             .build();
         call_answer_laptop_btn.add_css_class("eon-cc-call-btn");
@@ -598,7 +599,7 @@ impl ControlApp {
         call_answer_phone_ic.set_pixel_size(16);
         let call_answer_phone_btn = Button::builder()
             .child(&call_answer_phone_ic)
-            .tooltip_text("Answer on Phone")
+            .tooltip_text(i18n::tr("Answer on Phone"))
             .has_frame(false)
             .build();
         call_answer_phone_btn.add_css_class("eon-cc-call-btn");
@@ -608,7 +609,7 @@ impl ControlApp {
         call_mute_icon.set_pixel_size(16);
         let call_mute_btn = Button::builder()
             .child(&call_mute_icon)
-            .tooltip_text("Mute / Unmute")
+            .tooltip_text(i18n::tr("Mute / Unmute"))
             .has_frame(false)
             .visible(false)
             .build();
@@ -618,7 +619,7 @@ impl ControlApp {
         call_hangup_ic.set_pixel_size(16);
         let call_hangup_btn = Button::builder()
             .child(&call_hangup_ic)
-            .tooltip_text("Decline / Hang Up")
+            .tooltip_text(i18n::tr("Decline / Hang Up"))
             .has_frame(false)
             .build();
         call_hangup_btn.add_css_class("eon-cc-call-btn");
@@ -639,12 +640,12 @@ impl ControlApp {
         call_card.append(&call_actions);
 
         // 3. Notifications card (fills remaining height; live feed for phone & system notifications)
-        let notif_title = Label::new(Some("Notifications"));
+        let notif_title = Label::new(Some(i18n::tr("Notifications")));
         notif_title.add_css_class("eon-cc-page-title");
         notif_title.set_halign(Align::Start);
         notif_title.set_hexpand(true);
 
-        let clear_notifs_btn = Button::with_label("Clear");
+        let clear_notifs_btn = Button::with_label(i18n::tr("Clear"));
         clear_notifs_btn.add_css_class("eon-cc-clear-btn");
         clear_notifs_btn.set_valign(Align::Center);
         clear_notifs_btn.set_visible(false);
@@ -654,7 +655,7 @@ impl ControlApp {
         notif_header.append(&notif_title);
         notif_header.append(&clear_notifs_btn);
 
-        let empty_notifs = Label::new(Some("Here is empty..."));
+        let empty_notifs = Label::new(Some(i18n::tr("Here is empty...")));
         empty_notifs.add_css_class("eon-cc-empty");
         empty_notifs.set_halign(Align::Center);
         empty_notifs.set_valign(Align::Center);
@@ -1172,11 +1173,12 @@ impl ControlApp {
             let ic = banner::resolve_notif_icon(&item, 18);
             ic.add_css_class("eon-cc-notif-icon");
 
-            let app_lbl = Label::new(Some(if item.app.is_empty() {
-                "Notification"
+            let app_text = if item.app.trim().is_empty() {
+                i18n::tr("Notification").to_string()
             } else {
-                &item.app
-            }));
+                banner::localize_app_label(&item, item.app.trim())
+            };
+            let app_lbl = Label::new(Some(&app_text));
             app_lbl.add_css_class("eon-cc-notif-app");
             app_lbl.set_halign(Align::Start);
             app_lbl.set_hexpand(true);
@@ -1187,7 +1189,7 @@ impl ControlApp {
             let dismiss_btn = Button::builder()
                 .child(&close_ic)
                 .has_frame(false)
-                .tooltip_text("Dismiss")
+                .tooltip_text(i18n::tr("Dismiss"))
                 .build();
             dismiss_btn.add_css_class("eon-cc-notif-dismiss");
             let cc_d = self.clone();
@@ -1206,7 +1208,8 @@ impl ControlApp {
             card.append(&top);
 
             if !item.title.is_empty() {
-                let title_lbl = Label::new(Some(&item.title));
+                let loc_title = i18n::tr_notif_text(&item.title);
+                let title_lbl = Label::new(Some(&loc_title));
                 title_lbl.add_css_class("eon-cc-notif-title");
                 title_lbl.set_halign(Align::Start);
                 title_lbl.set_wrap(true);
@@ -1214,7 +1217,8 @@ impl ControlApp {
                 card.append(&title_lbl);
             }
             if !item.body.is_empty() {
-                let body_lbl = Label::new(Some(&item.body));
+                let loc_body = i18n::tr_notif_text(&item.body);
+                let body_lbl = Label::new(Some(&loc_body));
                 body_lbl.add_css_class("eon-cc-notif-body");
                 body_lbl.set_halign(Align::Start);
                 body_lbl.set_wrap(true);
@@ -1301,6 +1305,7 @@ fn build_ui(app: &adw::Application) {
             cc_ipc.open();
         }
         "close" => cc_ipc.close(),
+        "banner:retract" => banner_ipc.retract(),
         "ambience:reload" => {
             cc_ipc.queue_ambience_redraw();
             banner_ipc.queue_ambience_redraw();

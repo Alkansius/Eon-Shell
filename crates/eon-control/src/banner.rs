@@ -7,6 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 use eon_core::ipc;
 use gtk4::gdk::{Display, Key};
@@ -26,7 +27,9 @@ use crate::{CallItem, NotifItem};
 const BANNER_HEIGHT: i32 = 64;
 const BANNER_SYS_WIDTH: i32 = 388;
 const BANNER_RICH_WIDTH: i32 = 420;
-const SLIDE_MS: u32 = 220;
+const SHADOW_PAD_RIGHT: i32 = 16;
+const SHADOW_PAD_BOTTOM: i32 = 18;
+const SLIDE_MS: u32 = 300;
 const MSG_AUTO_HIDE_SECS: u64 = 8;
 
 pub(crate) fn resolve_notif_icon(item: &NotifItem, pixel_size: i32) -> Image {
@@ -188,6 +191,21 @@ pub(crate) fn resolve_target_desktop_id(item: &NotifItem) -> Option<String> {
     None
 }
 
+pub(crate) fn localize_app_label(item: &NotifItem, raw_app: &str) -> String {
+    if let Some(did) = resolve_target_desktop_id(item)
+        && let Some(info) = eon_core::pins::find_app_info(&did)
+    {
+        let name = info.name().to_string();
+        if !name.trim().is_empty() {
+            return name;
+        }
+    }
+    if let Some(mapped) = crate::i18n::tr_app(raw_app) {
+        return mapped.to_string();
+    }
+    raw_app.to_string()
+}
+
 pub(crate) fn activate_notification(item: &NotifItem) {
     if let Some(dbus_id) = item.dbus_id {
         if let Some(ref key) = item.default_action {
@@ -203,6 +221,7 @@ pub(crate) fn activate_notification(item: &NotifItem) {
 #[derive(Clone)]
 pub struct TopBanner {
     window: Window,
+    outer: gtk4::Box,
     revealer: Revealer,
     card_frame: gtk4::Box,
     ambience_bg: DrawingArea,
@@ -240,6 +259,7 @@ pub struct TopBanner {
     hovered: Rc<Cell<bool>>,
     replying: Rc<Cell<bool>>,
     hide_gen: Rc<Cell<u64>>,
+    anim_gen: Rc<Cell<u64>>,
 }
 
 impl TopBanner {
@@ -300,7 +320,7 @@ impl TopBanner {
         avatar_slot.append(&avatar_fallback_box);
 
         // === MODE 1: CALL VIEW (Icon/Avatar | Name | [Answer] [Decline] | ||) ===
-        let call_name = Label::new(Some("Incoming Call"));
+        let call_name = Label::new(Some(crate::i18n::tr("Incoming Call")));
         call_name.add_css_class("eon-banner-name");
         call_name.set_halign(Align::Start);
         call_name.set_ellipsize(pango::EllipsizeMode::End);
@@ -317,18 +337,18 @@ impl TopBanner {
         call_name_col.append(&call_name);
         call_name_col.append(&call_timer_lbl);
 
-        let call_answer_btn = Button::with_label("Answer");
+        let call_answer_btn = Button::with_label(crate::i18n::tr("Answer"));
         call_answer_btn.add_css_class("eon-banner-pill");
         call_answer_btn.add_css_class("is-answer");
         call_answer_btn.set_valign(Align::Center);
 
-        let call_mute_btn = Button::with_label("Mute");
+        let call_mute_btn = Button::with_label(crate::i18n::tr("Mute"));
         call_mute_btn.add_css_class("eon-banner-pill");
         call_mute_btn.add_css_class("is-muted-idle");
         call_mute_btn.set_valign(Align::Center);
         call_mute_btn.set_visible(false);
 
-        let call_decline_btn = Button::with_label("Decline");
+        let call_decline_btn = Button::with_label(crate::i18n::tr("Decline"));
         call_decline_btn.add_css_class("eon-banner-pill");
         call_decline_btn.add_css_class("is-decline");
         call_decline_btn.set_valign(Align::Center);
@@ -343,13 +363,13 @@ impl TopBanner {
         call_page.append(&call_decline_btn);
 
         // === MODE 2: PHONE MESSAGE VIEW (Avatar | Sender + [Answer] | Message text | ||) ===
-        let msg_sender = Label::new(Some("Message"));
+        let msg_sender = Label::new(Some(crate::i18n::tr("Message")));
         msg_sender.add_css_class("eon-banner-name");
         msg_sender.set_halign(Align::Start);
         msg_sender.set_ellipsize(pango::EllipsizeMode::End);
         msg_sender.set_max_width_chars(10);
 
-        let msg_answer_btn = Button::with_label("Answer");
+        let msg_answer_btn = Button::with_label(crate::i18n::tr("Answer"));
         msg_answer_btn.add_css_class("eon-banner-pill");
         msg_answer_btn.add_css_class("is-answer");
         msg_answer_btn.add_css_class("is-compact");
@@ -385,11 +405,11 @@ impl TopBanner {
         msg_top_row.append(&msg_preview_box);
 
         let msg_reply_entry = Entry::builder()
-            .placeholder_text("Reply to message…")
+            .placeholder_text(crate::i18n::tr("Reply to message…"))
             .hexpand(true)
             .build();
         msg_reply_entry.add_css_class("eon-banner-reply-entry");
-        let msg_send_btn = Button::with_label("Send");
+        let msg_send_btn = Button::with_label(crate::i18n::tr("Send"));
         msg_send_btn.add_css_class("eon-banner-pill");
         msg_send_btn.add_css_class("is-answer");
         msg_send_btn.add_css_class("is-compact");
@@ -457,7 +477,7 @@ impl TopBanner {
         let dismiss_handle = Button::builder()
             .child(&grip_box)
             .has_frame(false)
-            .tooltip_text("Hide")
+            .tooltip_text(crate::i18n::tr("Hide"))
             .valign(Align::Fill)
             .build();
         dismiss_handle.add_css_class("eon-banner-grip-btn");
@@ -494,17 +514,27 @@ impl TopBanner {
             .transition_type(RevealerTransitionType::SlideRight)
             .transition_duration(SLIDE_MS)
             .reveal_child(false)
+            .halign(Align::Start)
+            .valign(Align::Start)
             .child(&card_frame)
             .build();
 
-        // Outer frame provides padding so soft drop shadow renders cleanly without clipping
+        // Outer frame holds fixed size so the Wayland surface never resizes mid-animation
+        // and the soft drop shadow renders cleanly without clipping.
         let outer = gtk4::Box::new(Orientation::Horizontal, 0);
         outer.add_css_class("eon-banner-outer");
+        outer.set_size_request(
+            BANNER_SYS_WIDTH + SHADOW_PAD_RIGHT,
+            BANNER_HEIGHT + SHADOW_PAD_BOTTOM,
+        );
+        outer.set_halign(Align::Start);
+        outer.set_valign(Align::Start);
         outer.append(&revealer);
         window.set_child(Some(&outer));
 
         let banner = Self {
             window,
+            outer,
             revealer,
             card_frame,
             ambience_bg,
@@ -532,6 +562,7 @@ impl TopBanner {
             hovered: Rc::new(Cell::new(false)),
             replying: Rc::new(Cell::new(false)),
             hide_gen: Rc::new(Cell::new(0)),
+            anim_gen: Rc::new(Cell::new(0)),
         };
 
         // Hide window completely once slide-retract animation ends
@@ -712,12 +743,12 @@ impl TopBanner {
                     .as_ref()
                     .map(|c| {
                         if c.audio_on_laptop {
-                            "Laptop Audio"
+                            crate::i18n::tr("Laptop Audio")
                         } else {
-                            "Phone"
+                            crate::i18n::tr("Phone")
                         }
                     })
-                    .unwrap_or("Active");
+                    .unwrap_or_else(|| crate::i18n::tr("Active"));
                 b_tick
                     .call_timer_lbl
                     .set_text(&format!("{m:02}:{s:02} · {audio}"));
@@ -806,24 +837,71 @@ impl TopBanner {
         self.avatar_fallback_box.set_visible(true);
     }
 
+    fn set_banner_width(&self, width: i32) {
+        self.card_frame.set_size_request(width, BANNER_HEIGHT);
+        self.outer
+            .set_size_request(width + SHADOW_PAD_RIGHT, BANNER_HEIGHT + SHADOW_PAD_BOTTOM);
+    }
+
     fn reveal(&self) {
+        let token = self.anim_gen.get().wrapping_add(1);
+        self.anim_gen.set(token);
         self.ambience_bg.queue_draw();
+
         if gtk4_layer_shell::is_supported() {
             self.window.set_layer(Layer::Overlay);
         }
-        self.window.set_visible(true);
-        self.window.present();
-        let rev = self.revealer.clone();
-        glib::idle_add_local_once(move || rev.set_reveal_child(true));
+
+        if !self.window.is_visible() {
+            // Start cleanly collapsed behind the clock edge and trigger `set_reveal_child(true)`
+            // only AFTER Wayland maps the surface and commits the first 0px frame, so GTK4's
+            // live frame clock always animates a smooth 0% -> 100% slide-out instead of snapping.
+            self.revealer.set_transition_duration(0);
+            self.revealer.set_reveal_child(false);
+            self.revealer.set_transition_duration(SLIDE_MS);
+            self.window.set_visible(true);
+            self.window.present();
+
+            let rev = self.revealer.clone();
+            let anim_gen_c = Rc::clone(&self.anim_gen);
+            let ticks = Cell::new(0u8);
+            self.window.add_tick_callback(move |_, _| {
+                if anim_gen_c.get() != token {
+                    return glib::ControlFlow::Break;
+                }
+                let n = ticks.get().saturating_add(1);
+                ticks.set(n);
+                if n >= 2 {
+                    rev.set_reveal_child(true);
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            });
+        } else {
+            self.window.present();
+            self.revealer.set_reveal_child(true);
+        }
     }
 
     pub fn retract(&self) {
+        let token = self.anim_gen.get().wrapping_add(1);
+        self.anim_gen.set(token);
         self.replying.set(false);
         self.msg_reply_row.set_visible(false);
         if gtk4_layer_shell::is_supported() {
             self.window.set_keyboard_mode(KeyboardMode::None);
         }
         self.revealer.set_reveal_child(false);
+
+        // Guarded fallback hide timer in case Wayland skips child_revealed notification.
+        let win = self.window.clone();
+        let rev = self.revealer.clone();
+        let anim_gen_c = Rc::clone(&self.anim_gen);
+        glib::timeout_add_local_once(Duration::from_millis(SLIDE_MS as u64 + 30), move || {
+            if anim_gen_c.get() == token && !rev.reveals_child() {
+                win.set_visible(false);
+            }
+        });
     }
 
     pub fn retract_message_only(&self) {
@@ -868,26 +946,31 @@ impl TopBanner {
             .unwrap_or(&call.number)
             .to_string();
 
-        self.card_frame
-            .set_size_request(BANNER_RICH_WIDTH, BANNER_HEIGHT);
+        self.set_banner_width(BANNER_RICH_WIDTH);
         self.set_avatar(&who, call.avatar_path.as_deref());
         self.call_name.set_text(&who);
 
         let is_ringing = call.state == "ringing";
         self.call_answer_btn.set_visible(is_ringing);
         self.call_mute_btn.set_visible(!is_ringing);
-        self.call_mute_btn
-            .set_label(if call.muted { "Unmute" } else { "Mute" });
-        self.call_decline_btn
-            .set_label(if is_ringing { "Decline" } else { "End" });
+        self.call_mute_btn.set_label(if call.muted {
+            crate::i18n::tr("Unmute")
+        } else {
+            crate::i18n::tr("Mute")
+        });
+        self.call_decline_btn.set_label(if is_ringing {
+            crate::i18n::tr("Decline")
+        } else {
+            crate::i18n::tr("End")
+        });
 
         if is_ringing {
             self.call_timer_lbl.set_visible(false);
         } else {
             let audio = if call.audio_on_laptop {
-                "Laptop Audio"
+                crate::i18n::tr("Laptop Audio")
             } else {
-                "Phone"
+                crate::i18n::tr("Phone")
             };
             let s = self.call_elapsed_secs.get();
             self.call_timer_lbl
@@ -931,8 +1014,7 @@ impl TopBanner {
                 item.app.clone()
             };
 
-            self.card_frame
-                .set_size_request(BANNER_RICH_WIDTH, BANNER_HEIGHT);
+            self.set_banner_width(BANNER_RICH_WIDTH);
             self.avatar_fallback_icon.set_icon_name(Some("eon-sailfish"));
             self.avatar_fallback_icon.set_pixel_size(34);
             self.set_avatar(&sender, item.avatar_path.as_deref());
@@ -950,30 +1032,33 @@ impl TopBanner {
             let raw_body = item.body.trim();
 
             let app_lower = raw_app.to_ascii_lowercase();
-            let app_label = if !raw_app.is_empty()
-                && app_lower != "notify-send"
-                && app_lower != "system"
-            {
-                raw_app
+            let is_generic_app =
+                raw_app.is_empty() || app_lower == "notify-send" || app_lower == "system";
+            let app_label = if !is_generic_app {
+                localize_app_label(&item, raw_app)
             } else {
-                raw_title
+                crate::i18n::tr_notif_text(raw_title)
             };
 
-            let text = if !raw_body.is_empty()
-                && !raw_title.is_empty()
-                && raw_title.to_lowercase() != app_label.to_lowercase()
+            let loc_title = crate::i18n::tr_notif_text(raw_title);
+            let loc_body = crate::i18n::tr_notif_text(raw_body);
+            let text = if !loc_body.is_empty()
+                && !loc_title.is_empty()
+                && loc_title.to_lowercase() != app_label.to_lowercase()
+                && raw_title.to_lowercase() != raw_app.to_lowercase()
             {
-                format!("{raw_title} — {raw_body}")
-            } else if !raw_body.is_empty() {
-                raw_body.to_string()
+                format!("{loc_title} — {loc_body}")
+            } else if !loc_body.is_empty() {
+                loc_body
+            } else if !is_generic_app {
+                loc_title
             } else {
-                raw_title.to_string()
+                String::new()
             };
 
-            self.card_frame
-                .set_size_request(BANNER_SYS_WIDTH, BANNER_HEIGHT);
+            self.set_banner_width(BANNER_SYS_WIDTH);
             self.set_app_icon_slot(&item);
-            self.sys_app_lbl.set_text(app_label);
+            self.sys_app_lbl.set_text(&app_label);
             self.sys_text_lbl.set_text(&text);
             self.sys_text_lbl.set_visible(!text.is_empty());
             self.msg_reply_row.set_visible(false);

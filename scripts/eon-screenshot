@@ -16,8 +16,8 @@ notify_saved() {
     file="$1"
     if command -v notify-send >/dev/null 2>&1; then
         notify-send -a "EON Screenshot" -i "applets-screenshooter" \
-            "Знімок екрана збережено" \
-            "Скопійовано в буфер обміну • $(basename "$file")" 2>/dev/null || true
+            "Screenshot saved" \
+            "Copied to clipboard • $(basename "$file")" 2>/dev/null || true
     fi
 }
 
