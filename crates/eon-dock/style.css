@@ -69,8 +69,20 @@ window.eon-dock-hot-corner-window {
     margin-top: -1px;
 }
 
+scrolledwindow.eon-dock-scroll,
+scrolledwindow.eon-dock-scroll > viewport {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
 .eon-dock-apps {
-    margin-bottom: 18px;
+    margin-bottom: 4px;
+}
+
+.eon-dock-bottom {
+    margin-top: 10px;
 }
 
 button.eon-dock-btn {

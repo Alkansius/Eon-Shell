@@ -21,8 +21,8 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     Align, Button, DrawingArea, EventControllerMotion, EventSequenceState, Fixed, GestureClick,
-    GestureDrag, IconTheme, Image, Orientation, Overlay, PositionType, Revealer,
-    RevealerTransitionType, Window,
+    GestureDrag, IconTheme, Image, Orientation, Overlay, PolicyType, PositionType, Revealer,
+    RevealerTransitionType, ScrolledWindow, Window,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
@@ -1038,7 +1038,6 @@ fn build_ui(app: &adw::Application) {
         }
     });
     spacer.add_controller(spacer_click);
-    root.append(&spacer);
 
     // Wayland foreign-toplevel tracker (Ubuntu-style live running windows + split-screen).
     let (tl_client, tl_rx) = match ToplevelClient::spawn() {
@@ -1050,18 +1049,41 @@ fn build_ui(app: &adw::Application) {
     running_box.add_css_class("eon-dock-running");
     running_box.set_halign(Align::Fill);
     running_box.set_visible(false);
-    root.append(&running_box);
 
     let divider = gtk4::Box::new(Orientation::Horizontal, 0);
     divider.add_css_class("eon-dock-divider");
     divider.set_halign(Align::Center);
     divider.set_visible(false);
-    root.append(&divider);
 
     let pinned_fixed = Fixed::new();
     pinned_fixed.add_css_class("eon-dock-apps");
     pinned_fixed.set_halign(Align::Fill);
-    root.append(&pinned_fixed);
+
+    // Scrollable viewport keeping both the top telemetry ring and bottom Applications Menu
+    // button permanently pinned on screen while overflowing app icons tuck cleanly behind
+    // the menu button and scroll smoothly with mouse wheel / two-finger touchpad gestures.
+    let scroll_content = gtk4::Box::new(Orientation::Vertical, 0);
+    scroll_content.set_vexpand(true);
+    scroll_content.set_hexpand(true);
+    scroll_content.append(&spacer);
+    scroll_content.append(&running_box);
+    scroll_content.append(&divider);
+    scroll_content.append(&pinned_fixed);
+
+    let apps_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Never)
+        .vscrollbar_policy(PolicyType::External)
+        .propagate_natural_height(false)
+        .propagate_natural_width(false)
+        .min_content_height(0)
+        .has_frame(false)
+        .kinetic_scrolling(true)
+        .vexpand(true)
+        .hexpand(true)
+        .child(&scroll_content)
+        .build();
+    apps_scroll.add_css_class("eon-dock-scroll");
+    root.append(&apps_scroll);
 
     let dock_apps = DockAppsState {
         pinned_fixed,
