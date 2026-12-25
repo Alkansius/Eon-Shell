@@ -42,10 +42,10 @@ index 9c61747..2b0a70a 100644
  void ssd_update_geometry(struct ssd *ssd);
  void ssd_destroy(struct ssd *ssd);
 diff --git a/include/view.h b/include/view.h
-index 3dabf3b..47fb399 100644
+index 3dabf3b..ff2cba8 100644
 --- a/include/view.h
 +++ b/include/view.h
-@@ -173,6 +173,18 @@ struct view {
+@@ -173,6 +173,16 @@ struct view {
  	struct wlr_surface *surface;
  	struct wlr_scene_tree *scene_tree;
  	struct wlr_scene_tree *content_tree; /* may be NULL for unmapped view */
@@ -58,13 +58,11 @@ index 3dabf3b..47fb399 100644
 +		float scale_x;
 +		float scale_y;
 +		float alpha;
-+		struct wlr_scene_rect *crt_halo;
-+		struct wlr_scene_rect *crt_line;
 +	} open_anim;
  
  	/* These are never NULL and an empty string is set instead. */
  	char *title;
-@@ -631,6 +643,12 @@ void view_adjust_size(struct view *view, int *w, int *h);
+@@ -631,6 +641,12 @@ void view_adjust_size(struct view *view, int *w, int *h);
  void view_evacuate_region(struct view *view);
  void view_on_output_destroy(struct view *view);
  void view_update_visibility(struct view *view);
@@ -1097,7 +1095,7 @@ index 092ca55..75ed285 100644
  
  	/*
 diff --git a/src/view.c b/src/view.c
-index f24a9b9..33c2246 100644
+index f24a9b9..a9d1dfb 100644
 --- a/src/view.c
 +++ b/src/view.c
 @@ -1,7 +1,16 @@
@@ -1117,7 +1115,7 @@ index f24a9b9..33c2246 100644
  #include <wlr/types/wlr_cursor.h>
  #include <wlr/types/wlr_keyboard_group.h>
  #include <wlr/types/wlr_output_layout.h>
-@@ -463,11 +472,855 @@ view_discover_output(struct view *view, struct wlr_box *geometry)
+@@ -463,11 +472,725 @@ view_discover_output(struct view *view, struct wlr_box *geometry)
  	return false;
  }
  
@@ -1323,17 +1321,13 @@ index f24a9b9..33c2246 100644
 +}
 +
 +/*
-+ * EON-DE: Classic CRT TV Turn-On & Turn-Off animations (60 FPS).
-+ *   Open  (280 ms): Phase 1 (0..34%) bright horizontal white beam expands 4% -> 100% wide;
-+ *                   Phase 2 (34..100%) window unfolds vertically 1.5% -> 100% from the beam
-+ *                   while fading in as the white scanline fades out.
-+ *   Close (240 ms): Phase 1 (0..62%) window collapses vertically 100% -> 1.5% into a bright
-+ *                   horizontal white scanline;
-+ *                   Phase 2 (62..100%) horizontal white beam zips inward 100% -> 4 px & vanishes.
++ * EON-DE: subtle centered scale-up + fade-in open animation (60 FPS).
++ *   Open  (200 ms): cubic ease-out 93% -> 100% uniform scale with smooth fade-in.
++ *   Close (165 ms): cubic ease-out 100% -> 94% uniform scale with smooth fade-out.
 + */
-+#define EON_OPEN_ANIM_MS 280
++#define EON_OPEN_ANIM_MS 200
 +#define EON_OPEN_ANIM_TICK_MS 16
-+#define EON_OPEN_BEAM_SPLIT 0.34f
++#define EON_OPEN_START_SCALE 0.93f
 +
 +static uint64_t
 +eon_monotonic_ms(void)
@@ -1401,41 +1395,17 @@ index f24a9b9..33c2246 100644
 +		return;
 +	}
 +
-+	float sx = 1.0f;
-+	float sy = 0.015f;
-+	float win_alpha = 0.0f;
-+	float beam_w_frac = 1.0f;
-+	float beam_alpha = 1.0f;
++	float inv = 1.0f - t;
++	float ease = 1.0f - inv * inv * inv;
++	float scale = EON_OPEN_START_SCALE + (1.0f - EON_OPEN_START_SCALE) * ease;
++	float win_alpha = 1.0f - inv * inv;
 +
-+	if (t < EON_OPEN_BEAM_SPLIT) {
-+		float p = t / EON_OPEN_BEAM_SPLIT;
-+		float inv = 1.0f - p;
-+		float ease = 1.0f - inv * inv * inv;
-+		beam_w_frac = 0.04f + 0.96f * ease;
-+		beam_alpha = 0.45f + 0.55f * ease;
-+		sx = beam_w_frac;
-+		sy = 0.015f;
-+		win_alpha = 0.0f;
-+	} else {
-+		float p = (t - EON_OPEN_BEAM_SPLIT) / (1.0f - EON_OPEN_BEAM_SPLIT);
-+		float inv = 1.0f - p;
-+		float ease = 1.0f - inv * inv * inv;
-+		sx = 1.0f;
-+		sy = 0.015f + 0.985f * ease;
-+		win_alpha = p * 1.45f;
-+		if (win_alpha > 1.0f) {
-+			win_alpha = 1.0f;
-+		}
-+		beam_w_frac = 1.0f;
-+		beam_alpha = (1.0f - p) * (1.0f - p);
-+	}
-+
-+	view->open_anim.scale_x = sx;
-+	view->open_anim.scale_y = sy;
++	view->open_anim.scale_x = scale;
++	view->open_anim.scale_y = scale;
 +	view->open_anim.alpha = win_alpha;
 +
-+	int sw = (int)lroundf((float)w * sx);
-+	int sh = (int)lroundf((float)h * sy);
++	int sw = (int)lroundf((float)w * scale);
++	int sh = (int)lroundf((float)h * scale);
 +	if (sw < 2) {
 +		sw = 2;
 +	}
@@ -1449,7 +1419,7 @@ index f24a9b9..33c2246 100644
 +
 +	float base_op = view_target_opacity(view, view == server.active_view);
 +	if (view->content_tree) {
-+		apply_tree_scale_xy(view->content_tree, sx, sy, false);
++		apply_tree_scale_xy(view->content_tree, scale, scale, false);
 +		apply_tree_opacity(view->content_tree, base_op * win_alpha);
 +	}
 +	if (view->ambience_blur && view->ambience_blur->node.enabled) {
@@ -1458,40 +1428,7 @@ index f24a9b9..33c2246 100644
 +		wlr_scene_buffer_set_opacity(view->ambience_blur, win_alpha);
 +	}
 +
-+	/* Glowing white horizontal CRT beam centered inside the unfolding window */
-+	int bw = (int)lroundf((float)w * beam_w_frac);
-+	if (bw < 6) {
-+		bw = 6;
-+	}
-+	int halo_h = 8;
-+	int line_h = 2;
-+	int beam_x = (sw - bw) / 2;
-+	int halo_y = (sh - halo_h) / 2;
-+	int line_y = (sh - line_h) / 2;
-+
-+	if (view->open_anim.crt_halo) {
-+		float hc[4] = {
-+			0.65f * beam_alpha * 0.50f,
-+			0.95f * beam_alpha * 0.50f,
-+			1.00f * beam_alpha * 0.50f,
-+			beam_alpha * 0.50f,
-+		};
-+		wlr_scene_rect_set_size(view->open_anim.crt_halo, bw, halo_h);
-+		wlr_scene_rect_set_color(view->open_anim.crt_halo, hc);
-+		wlr_scene_node_set_position(&view->open_anim.crt_halo->node, beam_x, halo_y);
-+		wlr_scene_node_raise_to_top(&view->open_anim.crt_halo->node);
-+		wlr_scene_node_set_enabled(&view->open_anim.crt_halo->node, beam_alpha > 0.01f);
-+	}
-+	if (view->open_anim.crt_line) {
-+		float lc[4] = { beam_alpha, beam_alpha, beam_alpha, beam_alpha };
-+		wlr_scene_rect_set_size(view->open_anim.crt_line, bw, line_h);
-+		wlr_scene_rect_set_color(view->open_anim.crt_line, lc);
-+		wlr_scene_node_set_position(&view->open_anim.crt_line->node, beam_x, line_y);
-+		wlr_scene_node_raise_to_top(&view->open_anim.crt_line->node);
-+		wlr_scene_node_set_enabled(&view->open_anim.crt_line->node, beam_alpha > 0.01f);
-+	}
-+
-+	/* Hide unscaled SSD borders/shadows until the CRT unfold completes */
++	/* Hide unscaled SSD borders/shadows until the scale-in completes */
 +	ssd_set_enabled(view->ssd, false);
 +}
 +
@@ -1504,14 +1441,6 @@ index f24a9b9..33c2246 100644
 +	if (view->open_anim.timer) {
 +		wl_event_source_remove(view->open_anim.timer);
 +		view->open_anim.timer = NULL;
-+	}
-+	if (view->open_anim.crt_line) {
-+		wlr_scene_node_destroy(&view->open_anim.crt_line->node);
-+		view->open_anim.crt_line = NULL;
-+	}
-+	if (view->open_anim.crt_halo) {
-+		wlr_scene_node_destroy(&view->open_anim.crt_halo->node);
-+		view->open_anim.crt_halo = NULL;
 +	}
 +	if (!view->open_anim.active) {
 +		return;
@@ -1572,13 +1501,9 @@ index f24a9b9..33c2246 100644
 +	view->open_anim.active = true;
 +	view->open_anim.start_ms = eon_monotonic_ms();
 +	view->open_anim.progress = 0.0f;
-+	view->open_anim.scale_x = 0.04f;
-+	view->open_anim.scale_y = 0.015f;
++	view->open_anim.scale_x = EON_OPEN_START_SCALE;
++	view->open_anim.scale_y = EON_OPEN_START_SCALE;
 +	view->open_anim.alpha = 0.0f;
-+
-+	float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-+	view->open_anim.crt_halo = wlr_scene_rect_create(view->scene_tree, 8, 8, zero);
-+	view->open_anim.crt_line = wlr_scene_rect_create(view->scene_tree, 8, 2, zero);
 +
 +	view_update_ambience_blur(view);
 +	view_apply_open_anim_state(view);
@@ -1593,13 +1518,12 @@ index f24a9b9..33c2246 100644
 +}
 +
 +/*
-+ * EON-DE: Detached CRT TV Turn-Off animation (collapses vertically into a bright
-+ * horizontal white scanline, then zips horizontally inward to a center spark).
++ * EON-DE: Detached subtle scale-down + fade-out close animation.
 + * Copies live buffer pixels into a compositor-owned lab_data_buffer so the animation
 + * stays rock-solid even after the client disconnects immediately.
 + */
-+#define EON_CLOSE_ANIM_MS 240
-+#define EON_CLOSE_COLLAPSE_SPLIT 0.60f
++#define EON_CLOSE_ANIM_MS 165
++#define EON_CLOSE_END_SCALE 0.94f
 +#define EON_CLOSE_ANIM_MAX_BUFS 8
 +
 +struct eon_close_buf_item {
@@ -1615,8 +1539,6 @@ index f24a9b9..33c2246 100644
 +struct eon_close_anim {
 +	struct wlr_scene_tree *tree;
 +	struct wlr_scene_rect *fallback_pane;
-+	struct wlr_scene_rect *crt_halo;
-+	struct wlr_scene_rect *crt_line;
 +	struct wl_event_source *timer;
 +	struct wl_listener tree_destroy;
 +	uint64_t start_ms;
@@ -1711,29 +1633,10 @@ index f24a9b9..33c2246 100644
 +static void
 +eon_close_anim_apply(struct eon_close_anim *anim, float t)
 +{
-+	float sx = 1.0f;
-+	float sy = 1.0f;
-+	float win_alpha = 1.0f;
-+	float beam_w_frac = 1.0f;
-+	float beam_alpha = 0.0f;
-+
-+	if (t < EON_CLOSE_COLLAPSE_SPLIT) {
-+		float p = t / EON_CLOSE_COLLAPSE_SPLIT;
-+		float ease = p * p;
-+		sx = 1.0f;
-+		sy = 1.0f - 0.985f * ease;
-+		win_alpha = 1.0f - 0.25f * p;
-+		beam_w_frac = 1.0f;
-+		beam_alpha = p <= 0.30f ? 0.0f : (p - 0.30f) / 0.70f;
-+	} else {
-+		float p = (t - EON_CLOSE_COLLAPSE_SPLIT) / (1.0f - EON_CLOSE_COLLAPSE_SPLIT);
-+		float ease = 1.0f - (1.0f - p) * (1.0f - p);
-+		sx = 1.0f;
-+		sy = 0.015f;
-+		win_alpha = 0.0f;
-+		beam_w_frac = 1.0f - 0.98f * ease;
-+		beam_alpha = 1.0f - p * 0.85f;
-+	}
++	float inv = 1.0f - t;
++	float ease = 1.0f - inv * inv * inv;
++	float scale = 1.0f - (1.0f - EON_CLOSE_END_SCALE) * ease;
++	float win_alpha = inv * inv;
 +
 +	for (int i = 0; i < anim->count; i++) {
 +		struct eon_close_buf_item *it = &anim->items[i];
@@ -1741,16 +1644,16 @@ index f24a9b9..33c2246 100644
 +			wlr_scene_node_set_enabled(&it->clone->node, false);
 +			continue;
 +		}
-+		int sw = (int)lroundf((float)it->nat_w * sx);
-+		int sh = (int)lroundf((float)it->nat_h * sy);
++		int sw = (int)lroundf((float)it->nat_w * scale);
++		int sh = (int)lroundf((float)it->nat_h * scale);
 +		if (sw < 2) {
 +			sw = 2;
 +		}
 +		if (sh < 2) {
 +			sh = 2;
 +		}
-+		int lx = (int)lroundf(anim->cx + it->rel_x * sx);
-+		int ly = (int)lroundf(anim->cy + it->rel_y * sy);
++		int lx = (int)lroundf(anim->cx + it->rel_x * scale);
++		int ly = (int)lroundf(anim->cy + it->rel_y * scale);
 +		wlr_scene_node_set_enabled(&it->clone->node, true);
 +		wlr_scene_node_set_position(&it->clone->node, lx, ly);
 +		wlr_scene_buffer_set_dest_size(it->clone, sw, sh);
@@ -1761,20 +1664,16 @@ index f24a9b9..33c2246 100644
 +		if (win_alpha <= 0.01f) {
 +			wlr_scene_node_set_enabled(&anim->fallback_pane->node, false);
 +		} else {
-+			int sw = (int)lroundf((float)anim->win_w * sx);
-+			int sh = (int)lroundf((float)anim->win_h * sy);
++			int sw = (int)lroundf((float)anim->win_w * scale);
++			int sh = (int)lroundf((float)anim->win_h * scale);
 +			if (sw < 2) {
 +				sw = 2;
 +			}
 +			if (sh < 2) {
 +				sh = 2;
 +			}
-+			float glow = beam_alpha * 0.45f;
-+			float r = 0.07f + glow * 0.65f;
-+			float g = 0.11f + glow * 0.80f;
-+			float b = 0.14f + glow * 0.86f;
-+			float a = win_alpha * 0.90f;
-+			float pc[4] = { r * a, g * a, b * a, a };
++			float a = win_alpha * 0.85f;
++			float pc[4] = { 0.07f * a, 0.10f * a, 0.13f * a, a };
 +			wlr_scene_rect_set_size(anim->fallback_pane, sw, sh);
 +			wlr_scene_rect_set_color(anim->fallback_pane, pc);
 +			wlr_scene_node_set_position(&anim->fallback_pane->node,
@@ -1782,35 +1681,6 @@ index f24a9b9..33c2246 100644
 +				(int)lroundf(anim->cy - (float)sh * 0.5f));
 +			wlr_scene_node_set_enabled(&anim->fallback_pane->node, true);
 +		}
-+	}
-+
-+	int bw = (int)lroundf((float)anim->win_w * beam_w_frac);
-+	if (bw < 4) {
-+		bw = 4;
-+	}
-+	int halo_h = 8;
-+	int line_h = 2;
-+	int bx = (int)lroundf(anim->cx - (float)bw * 0.5f);
-+	if (anim->crt_halo) {
-+		float hc[4] = {
-+			0.65f * beam_alpha * 0.52f,
-+			0.95f * beam_alpha * 0.52f,
-+			1.00f * beam_alpha * 0.52f,
-+			beam_alpha * 0.52f,
-+		};
-+		wlr_scene_rect_set_size(anim->crt_halo, bw, halo_h);
-+		wlr_scene_rect_set_color(anim->crt_halo, hc);
-+		wlr_scene_node_set_position(&anim->crt_halo->node, bx,
-+			(int)lroundf(anim->cy - (float)halo_h * 0.5f));
-+		wlr_scene_node_set_enabled(&anim->crt_halo->node, beam_alpha > 0.01f);
-+	}
-+	if (anim->crt_line) {
-+		float lc[4] = { beam_alpha, beam_alpha, beam_alpha, beam_alpha };
-+		wlr_scene_rect_set_size(anim->crt_line, bw, line_h);
-+		wlr_scene_rect_set_color(anim->crt_line, lc);
-+		wlr_scene_node_set_position(&anim->crt_line->node, bx,
-+			(int)lroundf(anim->cy - (float)line_h * 0.5f));
-+		wlr_scene_node_set_enabled(&anim->crt_line->node, beam_alpha > 0.01f);
 +	}
 +}
 +
@@ -1914,13 +1784,11 @@ index f24a9b9..33c2246 100644
 +	wlr_scene_node_for_each_buffer(
 +		&view->content_tree->node, eon_close_collect_buffer, anim);
 +
-+	float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 +	if (anim->count == 0) {
++		float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 +		anim->fallback_pane = wlr_scene_rect_create(
 +			anim->tree, anim->win_w, anim->win_h, zero);
 +	}
-+	anim->crt_halo = wlr_scene_rect_create(anim->tree, anim->win_w, 8, zero);
-+	anim->crt_line = wlr_scene_rect_create(anim->tree, anim->win_w, 2, zero);
 +
 +	eon_close_anim_apply(anim, 0.0f);
 +	anim->timer = wl_event_loop_add_timer(
@@ -1973,7 +1841,7 @@ index f24a9b9..33c2246 100644
  	if (view->impl->set_activated) {
  		view->impl->set_activated(view, activated);
  	}
-@@ -564,6 +1417,9 @@ void
+@@ -564,6 +1287,9 @@ void
  view_moved(struct view *view)
  {
  	assert(view);
@@ -1983,7 +1851,7 @@ index f24a9b9..33c2246 100644
  	wlr_scene_node_set_position(&view->scene_tree->node,
  		view->current.x, view->current.y);
  	/*
-@@ -576,6 +1432,7 @@ view_moved(struct view *view)
+@@ -576,6 +1302,7 @@ view_moved(struct view *view)
  	}
  	view_update_outputs(view);
  	ssd_update_geometry(view->ssd);
@@ -1991,7 +1859,7 @@ index f24a9b9..33c2246 100644
  	cursor_update_focus();
  	if (rc.resize_indicator && server.grabbed_view == view) {
  		resize_indicator_update(view);
-@@ -825,6 +1682,7 @@ view_minimize(struct view *view, bool minimized)
+@@ -825,6 +1552,7 @@ view_minimize(struct view *view, bool minimized)
  			desktop_focus_view(view, /* raise */ true);
  		}
  	}
@@ -1999,7 +1867,7 @@ index f24a9b9..33c2246 100644
  }
  
  bool
-@@ -1357,6 +2215,7 @@ view_set_maximized(struct view *view, enum view_axis maximized)
+@@ -1357,6 +2085,7 @@ view_set_maximized(struct view *view, enum view_axis maximized)
  	}
  
  	view->maximized = maximized;
@@ -2007,7 +1875,7 @@ index f24a9b9..33c2246 100644
  	wl_signal_emit_mutable(&view->events.maximized, NULL);
  
  	/*
-@@ -1400,6 +2259,68 @@ view_is_floating(struct view *view)
+@@ -1400,6 +2129,68 @@ view_is_floating(struct view *view)
  		|| view_is_tiled(view));
  }
  
@@ -2076,7 +1944,7 @@ index f24a9b9..33c2246 100644
  static void
  view_notify_tiled(struct view *view)
  {
-@@ -1407,6 +2328,7 @@ view_notify_tiled(struct view *view)
+@@ -1407,6 +2198,7 @@ view_notify_tiled(struct view *view)
  	if (view->impl->notify_tiled) {
  		view->impl->notify_tiled(view);
  	}
@@ -2084,7 +1952,7 @@ index f24a9b9..33c2246 100644
  }
  
  /* Reset tiled state of view without changing geometry */
-@@ -1736,6 +2658,7 @@ view_set_fullscreen(struct view *view, bool fullscreen)
+@@ -1736,6 +2528,7 @@ view_set_fullscreen(struct view *view, bool fullscreen)
  	}
  
  	set_fullscreen(view, fullscreen);
@@ -2092,7 +1960,7 @@ index f24a9b9..33c2246 100644
  	if (view_is_floating(view)) {
  		view_apply_natural_geometry(view);
  	} else {
-@@ -2574,6 +3497,9 @@ view_destroy(struct view *view)
+@@ -2574,6 +3367,9 @@ view_destroy(struct view *view)
  	clear_last_placement(view);
  	view_set_icon(view, NULL, NULL);
  	menu_on_view_destroy(view);
