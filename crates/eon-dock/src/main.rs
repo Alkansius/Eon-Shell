@@ -127,7 +127,11 @@ fn resolve_icon_for_desktop_id(desktop_id: &str) -> (Image, String) {
         return (img, name);
     }
     let stem = pins::stem(desktop_id);
-    let fallback_icon = if stem.contains("epiphany") || stem.contains("firefox") {
+    let fallback_icon = if stem.contains("epiphany")
+        || stem.contains("firefox")
+        || stem.contains("chromium")
+        || stem.contains("chrome")
+    {
         "internet-web-browser"
     } else if stem.contains("nautilus") || stem.contains("thunar") {
         "system-file-manager"
@@ -456,6 +460,33 @@ impl DockAppsState {
 
         pins::save_pins(&new_order);
         self.ensure_spring_animation();
+    }
+
+    fn activate_or_launch(&self, hint: &str) {
+        let target = hint.trim();
+        if target.is_empty() {
+            return;
+        }
+        dismiss_panels();
+
+        let matched = {
+            let wins = self.current_windows.borrow();
+            wins.iter()
+                .find(|w| !w.minimized && pins::matches_desktop_id(target, &w.app_id))
+                .or_else(|| wins.iter().find(|w| pins::matches_desktop_id(target, &w.app_id)))
+                .cloned()
+        };
+
+        if let Some(win) = matched
+            && let Some(ref tl) = self.tl_client
+        {
+            tl.send(ToplevelCmd::Activate(win.id));
+            return;
+        }
+
+        let desktop_id =
+            pins::resolve_desktop_id_for_app_id(target).unwrap_or_else(|| target.to_string());
+        pins::launch_desktop_id(&desktop_id);
     }
 
     fn open_icon_context_menu(
@@ -1168,6 +1199,11 @@ fn build_ui(app: &adw::Application) {
         }
         "pins:reload" => {
             apps_ipc.reload_pins();
+        }
+        other if other.starts_with("app:activate:") => {
+            if let Some(target) = other.strip_prefix("app:activate:") {
+                apps_ipc.activate_or_launch(target);
+            }
         }
         other if other.starts_with("layout:") => {
             if let Some(code) = other.strip_prefix("layout:") {

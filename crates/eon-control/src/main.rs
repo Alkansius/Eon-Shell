@@ -62,6 +62,12 @@ pub(crate) struct NotifItem {
     pub icon: Option<String>,
     #[serde(default)]
     pub avatar_path: Option<String>,
+    #[serde(default)]
+    pub desktop_entry: Option<String>,
+    #[serde(default)]
+    pub default_action: Option<String>,
+    #[serde(default)]
+    pub dbus_id: Option<u32>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -1146,9 +1152,21 @@ impl ControlApp {
         for item in items {
             let card = gtk4::Box::new(Orientation::Vertical, 4);
             card.add_css_class("eon-cc-notif-item");
+            card.set_cursor_from_name(Some("pointer"));
             if item.source == "phone" {
                 card.add_css_class("is-phone");
             }
+
+            let card_click = GestureClick::new();
+            card_click.set_button(1);
+            let cc_click = self.clone();
+            let item_click = item.clone();
+            card_click.connect_released(move |_, _, _, _| {
+                banner::activate_notification(&item_click);
+                cc_click.dismiss_notification(&item_click.id);
+                cc_click.close();
+            });
+            card.add_controller(card_click);
 
             let top = gtk4::Box::new(Orientation::Horizontal, 6);
             let ic = banner::resolve_notif_icon(&item, 18);
@@ -1174,7 +1192,13 @@ impl ControlApp {
             dismiss_btn.add_css_class("eon-cc-notif-dismiss");
             let cc_d = self.clone();
             let id_d = item.id.clone();
-            dismiss_btn.connect_clicked(move |_| cc_d.dismiss_notification(&id_d));
+            let dbus_id_d = item.dbus_id;
+            dismiss_btn.connect_clicked(move |_| {
+                if let Some(did) = dbus_id_d {
+                    notif_dbus::emit_closed(did, 2);
+                }
+                cc_d.dismiss_notification(&id_d);
+            });
 
             top.append(&ic);
             top.append(&app_lbl);

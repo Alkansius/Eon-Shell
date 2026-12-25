@@ -1,14 +1,48 @@
 //! Native `org.freedesktop.Notifications` D-Bus server inside `eon-control`.
-//! Routes all desktop & system notifications (`notify-send`, Firefox, udiskie, NetworkManager, etc.)
+//! Routes all desktop & system notifications (`notify-send`, Chromium, udiskie, NetworkManager, etc.)
 //! directly into the top-left `Layer::Overlay` slide-out banner and EON Control Notifications feed.
+//! Supports interactive `ActionInvoked` and `NotificationClosed` signals so clicking a banner
+//! jumps straight to the originating tab, chat, folder, or event.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4::gio;
 use gtk4::glib::prelude::ToVariant;
 
 use crate::NotifItem;
+
+thread_local! {
+    static DBUS_CONN: RefCell<Option<gio::DBusConnection>> = const { RefCell::new(None) };
+}
+
+pub fn invoke_action(dbus_id: u32, action_key: &str) {
+    DBUS_CONN.with(|slot| {
+        if let Some(ref conn) = *slot.borrow() {
+            let _ = conn.emit_signal(
+                None,
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+                "ActionInvoked",
+                Some(&(dbus_id, action_key).to_variant()),
+            );
+        }
+    });
+}
+
+pub fn emit_closed(dbus_id: u32, reason: u32) {
+    DBUS_CONN.with(|slot| {
+        if let Some(ref conn) = *slot.borrow() {
+            let _ = conn.emit_signal(
+                None,
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+                "NotificationClosed",
+                Some(&(dbus_id, reason).to_variant()),
+            );
+        }
+    });
+}
 
 const INTROSPECTION_XML: &str = r#"
 <node>
@@ -40,6 +74,10 @@ const INTROSPECTION_XML: &str = r#"
       <arg name="id" type="u"/>
       <arg name="reason" type="u"/>
     </signal>
+    <signal name="ActionInvoked">
+      <arg name="id" type="u"/>
+      <arg name="action_key" type="s"/>
+    </signal>
   </interface>
 </node>
 "#;
@@ -58,6 +96,9 @@ where
         "org.freedesktop.Notifications",
         gio::BusNameOwnerFlags::REPLACE | gio::BusNameOwnerFlags::ALLOW_REPLACEMENT,
         move |conn, _| {
+            DBUS_CONN.with(|slot| {
+                *slot.borrow_mut() = Some(conn.clone());
+            });
             let Ok(node_info) = gio::DBusNodeInfo::for_xml(INTROSPECTION_XML) else {
                 return;
             };
@@ -73,7 +114,8 @@ where
             if let Ok(builder) = reg.method_call(move |_conn, _sender, _obj_path, _iface, method, params, invocation| {
                 match method {
                     "GetCapabilities" => {
-                        let caps: Vec<&str> = vec!["body", "body-markup", "persistence"];
+                        let caps: Vec<&str> =
+                            vec!["actions", "body", "body-markup", "persistence"];
                         invocation.return_value(Some(&(caps,).to_variant()));
                     }
                     "GetServerInformation" => {
@@ -96,7 +138,28 @@ where
                         let app_icon = params.child_value(2).get::<String>().unwrap_or_default();
                         let summary = params.child_value(3).get::<String>().unwrap_or_default();
                         let body = params.child_value(4).get::<String>().unwrap_or_default();
+                        let actions = params
+                            .child_value(5)
+                            .get::<Vec<String>>()
+                            .unwrap_or_default();
                         let hints = params.child_value(6);
+
+                        let mut default_action: Option<String> = None;
+                        let mut first_action: Option<String> = None;
+                        for pair in actions.chunks_exact(2) {
+                            let key = pair[0].trim();
+                            if key.is_empty() {
+                                continue;
+                            }
+                            if key == "default" {
+                                default_action = Some("default".to_string());
+                                break;
+                            }
+                            if first_action.is_none() {
+                                first_action = Some(key.to_string());
+                            }
+                        }
+                        let default_action = default_action.or(first_action);
 
                         let mut hint_icon: Option<String> = None;
                         let mut hint_image: Option<String> = None;
@@ -125,7 +188,7 @@ where
                         let resolved_icon = if !app_icon.trim().is_empty() {
                             Some(app_icon.trim().to_string())
                         } else {
-                            hint_icon.or(hint_desktop)
+                            hint_icon.or_else(|| hint_desktop.clone())
                         };
                         let resolved_avatar = hint_image
                             .map(|p| p.strip_prefix("file://").unwrap_or(&p).to_string());
@@ -153,6 +216,9 @@ where
                                 body,
                                 icon: resolved_icon,
                                 avatar_path: resolved_avatar,
+                                desktop_entry: hint_desktop,
+                                default_action,
+                                dbus_id: Some(id),
                             });
                         }
 
@@ -170,7 +236,11 @@ where
             }
         },
         |_conn, _| {},
-        |_conn, _| {},
+        |_conn, _| {
+            DBUS_CONN.with(|slot| {
+                slot.borrow_mut().take();
+            });
+        },
     );
     std::mem::forget(_owner);
 }

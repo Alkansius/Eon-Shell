@@ -140,19 +140,20 @@ RUN apk add --no-cache \
     desktop-file-utils \
     curl
 
-# Default browser (Firefox) + VA-API hardware video decoding stack (matches EONos 01-base-core.sh)
+# Default browser (Chromium) + VA-API hardware video decoding stack (matches EONos 02-edition-eon-de.sh)
 RUN apk add --no-cache \
-    firefox \
+    chromium \
     libva \
     libva-utils \
     intel-media-driver \
     mesa-va-gallium \
     ffmpeg-libs \
-    && apk del epiphany || true
+    && apk del epiphany firefox || true
 
-# Link workspace EON-DE Firefox policy & preferences into dev container for live preview
-RUN ln -sfn /workspace/config/firefox/policies.json /usr/lib/firefox/distribution/policies.json \
-    && ln -sfn /workspace/config/firefox/eon-de.js /usr/lib/firefox/browser/defaults/preferences/eon-de.js
+# Link workspace EON-DE Chromium flags & managed policies into dev container for live preview
+RUN mkdir -p /etc/chromium/policies/managed \
+    && ln -sfn /workspace/config/chromium/chromium.conf /etc/chromium/chromium.conf \
+    && ln -sfn /workspace/config/chromium/policies.json /etc/chromium/policies/managed/eon-de.json
 
 # Match EONos Alpine 3.25 musl/Wayland runtime contract
 ENV LANG=en_US.UTF-8 \

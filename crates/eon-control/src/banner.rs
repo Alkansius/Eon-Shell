@@ -15,7 +15,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
     Align, Button, ContentFit, DrawingArea, Entry, EventControllerKey, EventControllerMotion,
-    IconTheme, Image, Label, Orientation, Overflow, Overlay, Picture, Revealer,
+    GestureClick, IconTheme, Image, Label, Orientation, Overflow, Overlay, Picture, Revealer,
     RevealerTransitionType, Stack, StackTransitionType, Window, pango,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
@@ -70,6 +70,8 @@ fn resolve_notif_icon_inner(item: &NotifItem) -> Image {
     let hay = format!("{} {}", item.app, item.icon.as_deref().unwrap_or("")).to_lowercase();
     let fallback = if hay.contains("files") || hay.contains("nautilus") || hay.contains("файли") {
         "system-file-manager"
+    } else if hay.contains("chromium") || hay.contains("chrome") {
+        "chromium"
     } else if hay.contains("firefox")
         || hay.contains("browser")
         || hay.contains("браузер")
@@ -108,6 +110,94 @@ fn resolve_notif_icon_inner(item: &NotifItem) -> Image {
     };
 
     Image::from_icon_name(fallback)
+}
+
+pub(crate) fn resolve_target_desktop_id(item: &NotifItem) -> Option<String> {
+    if item.source == "phone" {
+        return Some("org.eonos.Phone.desktop".to_string());
+    }
+
+    for candidate in [
+        item.desktop_entry.as_deref(),
+        item.icon.as_deref(),
+        Some(item.app.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(desktop_id) = eon_core::pins::resolve_desktop_id_for_app_id(trimmed) {
+            return Some(desktop_id);
+        }
+    }
+
+    let hay = format!(
+        "{} {} {}",
+        item.app,
+        item.desktop_entry.as_deref().unwrap_or(""),
+        item.icon.as_deref().unwrap_or("")
+    )
+    .to_lowercase();
+    let mapped = if hay.contains("files") || hay.contains("nautilus") || hay.contains("файли") {
+        Some("org.gnome.Nautilus.desktop")
+    } else if hay.contains("chromium")
+        || hay.contains("chrome")
+        || hay.contains("browser")
+        || hay.contains("браузер")
+    {
+        Some("chromium.desktop")
+    } else if hay.contains("firefox") {
+        Some("firefox.desktop")
+    } else if hay.contains("music") || hay.contains("amberol") || hay.contains("музика") {
+        Some("io.bassi.Amberol.desktop")
+    } else if hay.contains("terminal") || hay.contains("ptyxis") || hay.contains("термінал") {
+        Some("org.gnome.Ptyxis.desktop")
+    } else if hay.contains("settings") || hay.contains("налаштування") {
+        Some("org.eonos.Settings.desktop")
+    } else if hay.contains("phone")
+        || hay.contains("sailfish")
+        || hay.contains("connect")
+        || hay.contains("телефон")
+    {
+        Some("org.eonos.Phone.desktop")
+    } else if hay.contains("update") || hay.contains("оновлення") {
+        Some("org.eonos.Update.desktop")
+    } else if hay.contains("screenshot") || hay.contains("знімок") {
+        Some("org.eonos.Screenshot.desktop")
+    } else {
+        None
+    };
+    if let Some(id) = mapped {
+        return Some(id.to_string());
+    }
+
+    for fallback in [item.desktop_entry.as_deref(), Some(item.app.as_str())]
+        .into_iter()
+        .flatten()
+    {
+        let trimmed = fallback.trim();
+        let low = trimmed.to_ascii_lowercase();
+        if !trimmed.is_empty() && !matches!(low.as_str(), "system" | "notify-send" | "eon os") {
+            return Some(trimmed.to_string());
+        }
+    }
+
+    None
+}
+
+pub(crate) fn activate_notification(item: &NotifItem) {
+    if let Some(dbus_id) = item.dbus_id {
+        if let Some(ref key) = item.default_action {
+            crate::notif_dbus::invoke_action(dbus_id, key);
+        }
+        crate::notif_dbus::emit_closed(dbus_id, 2);
+    }
+    if let Some(target) = resolve_target_desktop_id(item) {
+        ipc::send(ipc::SOCK_DOCK, &format!("app:activate:{target}"));
+    }
 }
 
 #[derive(Clone)]
@@ -374,11 +464,17 @@ impl TopBanner {
 
         let card = gtk4::Box::new(Orientation::Horizontal, 0);
         card.add_css_class("eon-banner-card");
+        card.add_css_class("is-clickable");
         card.set_hexpand(true);
         card.set_vexpand(true);
         card.append(&avatar_slot);
         card.append(&stack);
         card.append(&dismiss_handle);
+
+        avatar_slot.set_cursor_from_name(Some("pointer"));
+        sys_page.set_cursor_from_name(Some("pointer"));
+        msg_preview_box.set_cursor_from_name(Some("pointer"));
+        call_name_col.set_cursor_from_name(Some("pointer"));
 
         // Unified Sailfish Ambience frosted-glass backdrop aligned seamlessly with the Dock
         let ambience_bg = crate::build_ambience_backdrop();
@@ -478,7 +574,45 @@ impl TopBanner {
 
         // Right-edge `||` handle retracts banner smoothly
         let b_dismiss = banner.clone();
-        dismiss_handle.connect_clicked(move |_| b_dismiss.retract());
+        dismiss_handle.connect_clicked(move |_| {
+            if let Some(n) = b_dismiss.active_notif.borrow().as_ref()
+                && let Some(did) = n.dbus_id
+                && matches!(b_dismiss.stack.visible_child_name().as_deref(), Some("msg" | "sys"))
+            {
+                crate::notif_dbus::emit_closed(did, 2);
+            }
+            b_dismiss.retract();
+        });
+
+        // Interactive click-to-open: clicking banner body or icon jumps straight to the
+        // originating app moment (D-Bus ActionInvoked + raise/launch window).
+        // Attached only to non-button regions so Answer / Mute / Decline / Reply / `||` stay clean.
+        let attach_activate_click = |widget: &gtk4::Widget, is_call_region: bool| {
+            let click = GestureClick::new();
+            click.set_button(1);
+            let b_act = banner.clone();
+            click.connect_released(move |_, _, _, _| {
+                let mode = b_act.stack.visible_child_name();
+                if mode.as_deref() == Some("call") {
+                    if is_call_region {
+                        ipc::send(ipc::SOCK_DOCK, "app:activate:org.eonos.Phone.desktop");
+                    }
+                    return;
+                }
+                let maybe_item = b_act.active_notif.borrow().clone();
+                if let Some(item) = maybe_item {
+                    let dismiss_id = item.id.clone();
+                    activate_notification(&item);
+                    ipc::send(ipc::SOCK_CONTROL, &format!("notif:dismiss:{dismiss_id}"));
+                    b_act.retract();
+                }
+            });
+            widget.add_controller(click);
+        };
+        attach_activate_click(banner.avatar_slot.upcast_ref(), true);
+        attach_activate_click(sys_page.upcast_ref(), false);
+        attach_activate_click(msg_preview_box.upcast_ref(), false);
+        attach_activate_click(call_name_col.upcast_ref(), true);
 
         // Call buttons -> EON Connect IPC
         {

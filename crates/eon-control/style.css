@@ -204,6 +204,12 @@ button.eon-cc-clear-btn:hover {
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
     padding: 10px 11px;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.eon-cc-notif-item:hover {
+    background-color: rgba(20, 30, 42, 0.78);
+    border-color: rgba(255, 255, 255, 0.16);
 }
 
 .eon-cc-notif-item.is-phone {
@@ -327,6 +333,11 @@ window.eon-banner-window {
     border-radius: 0 0 3px 0;
     box-shadow: none;
     font-family: "Inter", "DejaVu Sans", sans-serif;
+    transition: background-color 140ms ease;
+}
+
+.eon-banner-card.is-clickable:hover {
+    background-color: rgba(30, 42, 52, 0.64);
 }
 
 .eon-banner-avatar-slot {

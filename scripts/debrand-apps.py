@@ -6,6 +6,7 @@ from pathlib import Path
 OVERRIDES = {
     "org.gnome.Ptyxis.desktop": ("Terminal", "Термінал", "Command line terminal"),
     "org.gnome.Nautilus.desktop": ("Files", "Файли", "Browse and organize files"),
+    "chromium.desktop": ("Browser", "Браузер", "Browse the web"),
     "firefox.desktop": ("Browser", "Браузер", "Browse the web"),
     "org.gnome.TextEditor.desktop": ("Text Editor", "Текстовий редактор", "Edit text files"),
     "org.gnome.Calendar.desktop": ("Calendar", "Календар", "Manage schedule and events"),
@@ -23,6 +24,7 @@ OVERRIDES = {
 
 ICON_OVERRIDES = {
     "io.bassi.Amberol.desktop": "eon-music",
+    "chromium.desktop": "org.gnome.Epiphany",
     "firefox.desktop": "org.gnome.Epiphany",
 }
 
