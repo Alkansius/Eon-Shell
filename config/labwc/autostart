@@ -13,10 +13,13 @@ fi
 if command -v gsettings >/dev/null 2>&1; then
     gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' 2>/dev/null || true
     cur_accent="$(gsettings get org.gnome.desktop.interface accent-color 2>/dev/null || true)"
-    if [ -z "$cur_accent" ] || [ "$cur_accent" = "'blue'" ]; then
+    if [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/eon-de/accent" ] && { [ -z "$cur_accent" ] || [ "$cur_accent" = "'blue'" ]; }; then
         gsettings set org.gnome.desktop.interface accent-color 'teal' 2>/dev/null || true
     fi
-    gsettings set org.gnome.desktop.interface icon-theme 'Fluent-dark' 2>/dev/null || true
+    cur_icons="$(gsettings get org.gnome.desktop.interface icon-theme 2>/dev/null || true)"
+    if [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/eon-de/icon-theme" ] && { [ -z "$cur_icons" ] || [ "$cur_icons" = "''" ] || [ "$cur_icons" = "'Adwaita'" ]; }; then
+        gsettings set org.gnome.desktop.interface icon-theme 'Fluent-dark' 2>/dev/null || true
+    fi
     gsettings set org.gnome.desktop.interface cursor-theme 'breeze_cursors' 2>/dev/null || true
     gsettings set org.gnome.desktop.interface font-name 'Inter 10' 2>/dev/null || true
     gsettings set org.gnome.desktop.wm.preferences button-layout ':' 2>/dev/null || true

@@ -326,6 +326,35 @@ button.eon-wp-card.is-active {
     box-shadow: 0 0 0 1px @eon_accent;
 }
 
+/* Icon theme preview cards */
+button.eon-icon-card {
+    min-height: 78px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 2px solid rgba(255, 255, 255, 0.10);
+    background-color: #11171f;
+    background-image: none;
+    box-shadow: none;
+    transition: border-color 130ms ease, background-color 130ms ease, box-shadow 130ms ease;
+}
+
+button.eon-icon-card:hover {
+    border-color: rgba(255, 255, 255, 0.30);
+    background-color: #16202b;
+}
+
+button.eon-icon-card.is-active {
+    border-color: @eon_accent;
+    background-color: #152530;
+    box-shadow: 0 0 0 1px @eon_accent;
+}
+
+.eon-icon-card-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #e2e8f0;
+}
+
 /* Visual monitor card in Displays panel */
 .eon-display-stage {
     background-color: #0e131a;

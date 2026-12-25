@@ -96,6 +96,26 @@ pub fn init_dark_theme(css: &str) {
         );
     }
 
+    if let Some(settings) = gtk4::Settings::default() {
+        if let Some(icon_theme) = accent::current_icon_theme() {
+            settings.set_gtk_icon_theme_name(Some(&icon_theme));
+        }
+        if let Some(cursor_sz) = accent::current_cursor_size() {
+            settings.set_gtk_cursor_theme_size(cursor_sz);
+        }
+    }
+
+    accent::watch_icon_theme(|icon_theme| {
+        if let Some(settings) = gtk4::Settings::default() {
+            settings.set_gtk_icon_theme_name(Some(&icon_theme));
+        }
+    });
+    accent::watch_cursor_size(|cursor_sz| {
+        if let Some(settings) = gtk4::Settings::default() {
+            settings.set_gtk_cursor_theme_size(cursor_sz);
+        }
+    });
+
     let prov_live = provider.clone();
     accent::watch_accent(move |palette| {
         let full = format!("{}\n{}", accent::css_definitions(palette), base_css);

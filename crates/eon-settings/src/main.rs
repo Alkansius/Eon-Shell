@@ -43,10 +43,10 @@ const CATEGORIES: &[CategorySpec] = &[
         title: "Personal",
         panels: &[
             PanelSpec {
-                id: "desktop",
-                title: "Desktop",
+                id: "personalization",
+                title: "Personalization",
                 icon: "preferences-desktop-wallpaper",
-                keywords: "wallpaper background appearance accent color theme dark desktop шпалери тема колір робочий стіл",
+                keywords: "personalization desktop wallpaper background appearance accent color icon theme fluent oneui cursor font dark персоналізація робочий стіл шпалери тема іконки колір курсор шрифт",
             },
             PanelSpec {
                 id: "applications",
@@ -153,7 +153,7 @@ const CATEGORIES: &[CategorySpec] = &[
 
 fn build_panel_widget(panel_id: &str) -> GtkBox {
     match panel_id {
-        "desktop" => panels::personal::build_desktop_panel(),
+        "personalization" | "desktop" => panels::personal::build_personalization_panel(),
         "applications" => panels::personal::build_applications_panel(),
         "language" => panels::personal::build_language_panel(),
         "notifications" => panels::personal::build_notifications_panel(),
@@ -176,7 +176,8 @@ fn find_panel_spec(id: &str) -> Option<PanelSpec> {
     let lower = id.trim().to_ascii_lowercase();
     let mapped = match lower.as_str() {
         "wifi" | "wi-fi" => "network",
-        "appearance" | "background" | "wallpaper" => "desktop",
+        "desktop" | "personalization" | "appearance" | "background" | "wallpaper" | "icons"
+        | "icon-theme" | "theme" => "personalization",
         "display" | "monitor" | "monitors" | "scale" => "displays",
         "audio" => "sound",
         "touchpad" => "mouse",
@@ -206,6 +207,7 @@ fn build_ui(
     if let Some(display) = gtk4::gdk::Display::default() {
         let theme = gtk4::IconTheme::for_display(&display);
         theme.add_search_path("/workspace/share/icons");
+        theme.add_search_path("/workspace/build/share/icons");
     }
 
     let window = adw::ApplicationWindow::builder()

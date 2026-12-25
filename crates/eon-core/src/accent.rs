@@ -102,10 +102,10 @@ pub fn palette_for(name: &str) -> AccentPalette {
     }
 }
 
-fn interface_settings() -> Option<gio::Settings> {
+fn interface_settings_for(key: &str) -> Option<gio::Settings> {
     let has_schema = gio::SettingsSchemaSource::default()
         .and_then(|s| s.lookup("org.gnome.desktop.interface", true))
-        .is_some_and(|schema| schema.has_key("accent-color"));
+        .is_some_and(|schema| schema.has_key(key));
     if has_schema {
         Some(gio::Settings::new("org.gnome.desktop.interface"))
     } else {
@@ -113,11 +113,72 @@ fn interface_settings() -> Option<gio::Settings> {
     }
 }
 
+fn interface_settings() -> Option<gio::Settings> {
+    interface_settings_for("accent-color")
+}
+
 pub fn current_accent() -> AccentPalette {
     if let Some(gs) = interface_settings() {
         return palette_for(gs.string("accent-color").as_str());
     }
     palette_for("teal")
+}
+
+pub fn current_icon_theme() -> Option<String> {
+    let cfg = std::env::var("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .ok()
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| std::path::PathBuf::from(h).join(".config"))
+        });
+    if let Some(saved_path) = cfg.map(|c| c.join("eon-de").join("icon-theme"))
+        && let Ok(raw) = std::fs::read_to_string(saved_path)
+    {
+        let s = raw.trim();
+        if !s.is_empty() {
+            return Some(s.to_string());
+        }
+    }
+    let gs = interface_settings_for("icon-theme")?;
+    let val = gs.string("icon-theme").trim().to_string();
+    if val.is_empty() || val == "Adwaita" {
+        return None;
+    }
+    Some(val)
+}
+
+pub fn watch_icon_theme<F: Fn(String) + 'static>(on_change: F) {
+    let Some(gs) = interface_settings_for("icon-theme") else {
+        return;
+    };
+    gs.connect_changed(Some("icon-theme"), move |settings, _| {
+        let val = settings.string("icon-theme").trim().to_string();
+        if !val.is_empty() {
+            on_change(val);
+        }
+    });
+    std::mem::forget(gs);
+}
+
+pub fn current_cursor_size() -> Option<i32> {
+    let gs = interface_settings_for("cursor-size")?;
+    let sz = gs.int("cursor-size");
+    (sz >= 16).then_some(sz)
+}
+
+pub fn watch_cursor_size<F: Fn(i32) + 'static>(on_change: F) {
+    let Some(gs) = interface_settings_for("cursor-size") else {
+        return;
+    };
+    gs.connect_changed(Some("cursor-size"), move |settings, _| {
+        let sz = settings.int("cursor-size");
+        if sz >= 16 {
+            on_change(sz);
+        }
+    });
+    std::mem::forget(gs);
 }
 
 pub fn css_definitions(p: AccentPalette) -> String {
