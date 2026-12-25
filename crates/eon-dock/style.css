@@ -15,10 +15,25 @@ window.eon-dock-hot-corner-window {
     background-color: rgba(0, 0, 0, 0.01);
 }
 
+.eon-dock-ambience {
+    opacity: 1.0;
+    transition: opacity 200ms ease;
+}
+
+.eon-dock-shell.is-solid .eon-dock-ambience {
+    opacity: 0.0;
+}
+
 .eon-dock-bar {
+    background-color: rgba(10, 15, 22, 0.46);
+    border-right: 1px solid rgba(255, 255, 255, 0.12);
+    padding: 8px 0 10px 0;
+    transition: background-color 200ms ease, border-color 200ms ease;
+}
+
+.eon-dock-shell.is-solid .eon-dock-bar {
     background-color: #0c1015;
     border-right: 1px solid #1e2a34;
-    padding: 8px 0 10px 0;
 }
 
 .eon-dock-top {

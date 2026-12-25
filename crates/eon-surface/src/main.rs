@@ -7,6 +7,7 @@
 //!   - `org.gnome.desktop.input-sources` -> `XKB_DEFAULT_LAYOUT/VARIANT/OPTIONS` in `labwc/environment` + reconfigure
 //!   - `org.gnome.desktop.interface` (cursor-theme / cursor-size) -> `labwc/environment` + reconfigure
 
+mod desktop;
 mod drives;
 
 use std::cell::RefCell;
@@ -18,7 +19,7 @@ use std::rc::Rc;
 use gtk4::gio::prelude::SettingsExt;
 use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::{ContentFit, GestureClick, Overlay, Picture, Window, gio};
+use gtk4::{ContentFit, EventSequenceState, GestureClick, Overlay, Picture, Window, gio};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
 
@@ -280,6 +281,7 @@ fn generate_ambience_blur(path: &Path) {
     if out_tex.save_to_png(&tmp_path).is_ok() {
         let _ = fs::rename(&tmp_path, &dst_path);
         reconfigure_eon_frame();
+        eon_core::ipc::send(eon_core::ipc::SOCK_DOCK, "ambience:reload");
     }
 }
 
@@ -503,20 +505,58 @@ fn build_ui(app: &adw::Application) {
     picture.set_vexpand(true);
     picture.set_can_target(true);
 
-    // Clicking anywhere on the empty desktop dismisses open Control Center & Applications Drawer
+    let (items_overlay, refresh_items, desktop_monitor) = desktop::build_desktop_items_overlay(app);
+    let (drives_overlay, vol_monitor) = drives::build_desktop_drives_overlay();
+
+    // Left-click on empty desktop dismisses open Control Center & Applications Drawer.
     let desktop_click = GestureClick::new();
-    desktop_click.set_button(0);
+    desktop_click.set_button(1);
     desktop_click.connect_pressed(|_, _, _, _| {
         eon_core::ipc::send(eon_core::ipc::SOCK_CONTROL, "close");
         eon_core::ipc::send(eon_core::ipc::SOCK_DRAWER, "close");
     });
     picture.add_controller(desktop_click);
 
-    let (drives_overlay, vol_monitor) = drives::build_desktop_drives_overlay();
+    // Right-click on empty desktop opens the EON Obsidian desktop context menu.
+    let desktop_rclick = GestureClick::new();
+    desktop_rclick.set_button(3);
+    let app_ctx = app.clone();
+    let pic_ctx = picture.clone();
+    let refresh_ctx = Rc::clone(&refresh_items);
+    desktop_rclick.connect_pressed(move |gesture, _, x, y| {
+        gesture.set_state(EventSequenceState::Claimed);
+        eon_core::ipc::send(eon_core::ipc::SOCK_CONTROL, "close");
+        eon_core::ipc::send(eon_core::ipc::SOCK_DRAWER, "close");
+        desktop::show_desktop_context_menu(
+            &app_ctx,
+            &pic_ctx,
+            x.round() as i32,
+            y.round() as i32,
+            Rc::clone(&refresh_ctx),
+        );
+    });
+    picture.add_controller(desktop_rclick);
+
+    // Event-driven IPC for live desktop refresh and deterministic context menu triggering.
+    let app_ipc = app.clone();
+    let pic_ipc = picture.clone();
+    let refresh_ipc = Rc::clone(&refresh_items);
+    eon_core::ipc::listen(eon_core::ipc::SOCK_SURFACE, move |msg| {
+        if msg == "refresh" {
+            refresh_ipc();
+        } else if let Some(coords) = msg.strip_prefix("menu:") {
+            let mut parts = coords.split(':');
+            let x = parts.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(520);
+            let y = parts.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(280);
+            desktop::show_desktop_context_menu(&app_ipc, &pic_ipc, x, y, Rc::clone(&refresh_ipc));
+        }
+    });
+
     let overlay = Overlay::new();
     overlay.set_hexpand(true);
     overlay.set_vexpand(true);
     overlay.set_child(Some(&picture));
+    overlay.add_overlay(&items_overlay);
     overlay.add_overlay(&drives_overlay);
     win.set_child(Some(&overlay));
 
@@ -604,9 +644,11 @@ fn build_ui(app: &adw::Application) {
             .collect(),
     ));
     let vol_keeper: Rc<RefCell<Option<gio::VolumeMonitor>>> = Rc::new(RefCell::new(Some(vol_monitor)));
+    let dir_keeper: Rc<RefCell<Option<gio::FileMonitor>>> = Rc::new(RefCell::new(desktop_monitor));
     win.connect_destroy(move |_| {
         keepers.borrow_mut().clear();
         vol_keeper.borrow_mut().take();
+        dir_keeper.borrow_mut().take();
     });
 
     win.present();

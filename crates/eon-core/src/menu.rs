@@ -44,12 +44,36 @@ pub fn show_context_menu(
     position: PositionType,
     items: Vec<ContextMenuItem>,
 ) {
+    show_context_menu_inner(anchor, None, title, position, items);
+}
+
+pub fn show_context_menu_at(
+    anchor: &impl IsA<gtk4::Widget>,
+    x: i32,
+    y: i32,
+    title: &str,
+    items: Vec<ContextMenuItem>,
+) {
+    let rect = gtk4::gdk::Rectangle::new(x, y, 1, 1);
+    show_context_menu_inner(anchor, Some(rect), title, PositionType::Bottom, items);
+}
+
+fn show_context_menu_inner(
+    anchor: &impl IsA<gtk4::Widget>,
+    pointing_to: Option<gtk4::gdk::Rectangle>,
+    title: &str,
+    position: PositionType,
+    items: Vec<ContextMenuItem>,
+) {
     let popover = Popover::new();
     popover.add_css_class("eon-context-menu");
     popover.set_has_arrow(false);
     popover.set_autohide(true);
     popover.set_position(position);
-    if position == PositionType::Right {
+    if let Some(rect) = pointing_to {
+        popover.set_pointing_to(Some(&rect));
+        popover.set_halign(Align::Start);
+    } else if position == PositionType::Right {
         popover.set_offset(8, 0);
     }
     popover.set_parent(anchor);

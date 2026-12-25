@@ -4,22 +4,25 @@ mod ring;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use eon_core::ipc;
 use eon_core::menu::{ContextMenuItem, show_context_menu};
 use eon_core::pins;
 use eon_core::telemetry::{self, TelemetrySnapshot};
 use eon_core::toplevel::{ToplevelClient, ToplevelCmd, ToplevelInfo};
+use gtk4::cairo;
 use gtk4::gdk::Display;
+use gtk4::gdk_pixbuf::Pixbuf;
 use gtk4::gio::prelude::AppInfoExt;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Button, EventControllerMotion, EventSequenceState, Fixed, GestureClick, GestureDrag,
-    IconTheme, Image, Orientation, Overlay, PositionType, Revealer, RevealerTransitionType, Window,
+    Align, Button, DrawingArea, EventControllerMotion, EventSequenceState, Fixed, GestureClick,
+    GestureDrag, IconTheme, Image, Orientation, Overlay, PositionType, Revealer,
+    RevealerTransitionType, Window,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
@@ -36,6 +39,82 @@ const SLOT_STEP: f64 = RING_SLOT_SIZE as f64 + SLOT_GAP;
 const SLOT_X: f64 = (DOCK_WIDTH - RING_SLOT_SIZE) as f64 * 0.5;
 const HOLD_TO_DRAG_MS: u64 = 180;
 const DOCK_CSS: &str = include_str!("../style.css");
+
+struct AmbienceCache {
+    mtime: Option<SystemTime>,
+    pixbuf: Option<Pixbuf>,
+}
+
+fn ambience_blur_path() -> Option<PathBuf> {
+    let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    let p = PathBuf::from(runtime).join("eon-ambience-blur.png");
+    p.is_file().then_some(p)
+}
+
+fn build_ambience_backdrop() -> DrawingArea {
+    let area = DrawingArea::new();
+    area.add_css_class("eon-dock-ambience");
+    area.set_hexpand(true);
+    area.set_vexpand(true);
+    area.set_can_target(false);
+
+    let cache = Rc::new(RefCell::new(AmbienceCache {
+        mtime: None,
+        pixbuf: None,
+    }));
+
+    area.set_draw_func(move |widget, cr, w, h| {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let mut guard = cache.borrow_mut();
+        if let Some(path) = ambience_blur_path() {
+            let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+            if guard.pixbuf.is_none() || mtime != guard.mtime {
+                if let Ok(pb) = Pixbuf::from_file(&path) {
+                    guard.pixbuf = Some(pb);
+                    guard.mtime = mtime;
+                }
+            }
+        }
+
+        if let Some(ref pb) = guard.pixbuf {
+            let iw = pb.width() as f64;
+            let ih = pb.height() as f64;
+            if iw > 0.0 && ih > 0.0 {
+                // Align the Sailfish Ambience frosted-glass slice pixel-for-pixel with the
+                // left edge of the live wallpaper (matching eon-frame cover math).
+                let (mon_w, mon_h) = widget
+                    .native()
+                    .and_then(|n| n.surface())
+                    .and_then(|s| Display::default().and_then(|d| d.monitor_at_surface(&s)))
+                    .map(|m| {
+                        let g = m.geometry();
+                        (g.width().max(w) as f64, g.height().max(h) as f64)
+                    })
+                    .unwrap_or_else(|| ((h as f64 * (16.0 / 9.0)).max(w as f64), h as f64));
+
+                let scale = (mon_w / iw).max(mon_h / ih);
+                let scaled_w = iw * scale;
+                let scaled_h = ih * scale;
+                let crop_x = (scaled_w - mon_w) * 0.5;
+                let crop_y = (scaled_h - mon_h) * 0.5;
+
+                cr.save().ok();
+                cr.rectangle(0.0, 0.0, w as f64, h as f64);
+                cr.clip();
+                cr.translate(-crop_x, -crop_y);
+                cr.scale(scale, scale);
+                cr.set_source_pixbuf(pb, 0.0, 0.0);
+                cr.source().set_filter(cairo::Filter::Bilinear);
+                let _ = cr.paint_with_alpha(0.95);
+                cr.restore().ok();
+            }
+        }
+    });
+
+    area
+}
 
 fn resolve_icon_for_desktop_id(desktop_id: &str) -> (Image, String) {
     if let Some(info) = pins::find_app_info(desktop_id) {
@@ -722,13 +801,22 @@ fn build_ui(app: &adw::Application) {
     root.set_halign(Align::Start);
     root.set_vexpand(true);
 
+    let ambience_bg = build_ambience_backdrop();
+    let dock_shell = Overlay::new();
+    dock_shell.add_css_class("eon-dock-shell");
+    dock_shell.set_size_request(DOCK_WIDTH, -1);
+    dock_shell.set_halign(Align::Start);
+    dock_shell.set_vexpand(true);
+    dock_shell.set_child(Some(&ambience_bg));
+    dock_shell.add_overlay(&root);
+
     let dock_revealer = Revealer::builder()
         .transition_type(RevealerTransitionType::SlideRight)
         .transition_duration(260)
         .reveal_child(true)
         .halign(Align::Start)
         .vexpand(true)
-        .child(&root)
+        .child(&dock_shell)
         .build();
 
     // Top: Eon OS 3-zone telemetry ring, morphing smoothly into 34px Power button.
@@ -764,10 +852,20 @@ fn build_ui(app: &adw::Application) {
     ring_wrap.append(&reboot_rev);
     root.append(&ring_wrap);
 
-    // Poll clock & zero-fork sysfs telemetry every 2 seconds for the ring.
+    // Poll clock & zero-fork sysfs telemetry every 2 seconds for the ring,
+    // and lazily refresh the Sailfish Ambience blur backdrop if wallpaper changed.
     let ring_poll = ring.clone();
+    let amb_poll = ambience_bg.clone();
+    let amb_mtime: Rc<Cell<Option<SystemTime>>> = Rc::new(Cell::new(None));
     glib::timeout_add_seconds_local(2, move || {
         ring_poll.update_snapshot(TelemetrySnapshot::collect_dock());
+        let cur = ambience_blur_path()
+            .and_then(|p| fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok());
+        if cur != amb_mtime.get() {
+            amb_mtime.set(cur);
+            amb_poll.queue_draw();
+        }
         glib::ControlFlow::Continue
     });
 
@@ -947,6 +1045,8 @@ fn build_ui(app: &adw::Application) {
 
     if let Some(rx) = tl_rx {
         let state_poll = dock_apps.clone();
+        let shell_solid = dock_shell.clone();
+        let last_solid = Rc::new(Cell::new(false));
         let last_tiled_mtime: Rc<Cell<Option<std::time::SystemTime>>> = Rc::new(Cell::new(None));
         let tiled_path = std::env::var("XDG_RUNTIME_DIR")
             .ok()
@@ -982,6 +1082,23 @@ fn build_ui(app: &adw::Application) {
                 *state_poll.current_windows.borrow_mut() = snap;
             }
             state_poll.refresh_windows();
+
+            // Disable blur & turn the dock opaque whenever any visible window is maximized
+            // or fullscreen; restore frosted glass automatically once unmaximized/minimized.
+            let should_be_solid = state_poll
+                .current_windows
+                .borrow()
+                .iter()
+                .any(|w| !w.minimized && (w.maximized || w.fullscreen));
+            if should_be_solid != last_solid.get() {
+                last_solid.set(should_be_solid);
+                if should_be_solid {
+                    shell_solid.add_css_class("is-solid");
+                } else {
+                    shell_solid.remove_css_class("is-solid");
+                }
+            }
+
             glib::ControlFlow::Continue
         });
     }
@@ -1018,7 +1135,12 @@ fn build_ui(app: &adw::Application) {
     let hide_ipc = Rc::clone(&hide_dock);
     let show_ipc = Rc::clone(&show_dock);
     let hidden_ipc = Rc::clone(&dock_hidden);
+    let amb_ipc = ambience_bg.clone();
+    let shell_ipc = dock_shell.clone();
     ipc::listen(ipc::SOCK_DOCK, move |msg| match msg.as_str() {
+        "ambience:reload" => amb_ipc.queue_draw(),
+        "dock:solid:1" => shell_ipc.add_css_class("is-solid"),
+        "dock:solid:0" => shell_ipc.remove_css_class("is-solid"),
         "dock:hide" => hide_ipc(),
         "dock:show" => show_ipc(),
         "dock:toggle" => {

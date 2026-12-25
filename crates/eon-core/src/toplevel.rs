@@ -22,6 +22,8 @@ pub struct ToplevelInfo {
     pub title: String,
     pub activated: bool,
     pub minimized: bool,
+    pub maximized: bool,
+    pub fullscreen: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -81,10 +83,14 @@ struct TrackedWindow {
     title: String,
     activated: bool,
     minimized: bool,
+    maximized: bool,
+    fullscreen: bool,
     pending_app_id: Option<String>,
     pending_title: Option<String>,
     pending_activated: Option<bool>,
     pending_minimized: Option<bool>,
+    pending_maximized: Option<bool>,
+    pending_fullscreen: Option<bool>,
 }
 
 struct State {
@@ -106,6 +112,8 @@ impl State {
                 title: w.title.clone(),
                 activated: w.activated,
                 minimized: w.minimized,
+                maximized: w.maximized,
+                fullscreen: w.fullscreen,
             })
             .collect();
         let _ = self.snap_tx.send(WaylandSnapshot { windows });
@@ -203,10 +211,14 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for State {
                 title: String::new(),
                 activated: false,
                 minimized: false,
+                maximized: false,
+                fullscreen: false,
                 pending_app_id: None,
                 pending_title: None,
                 pending_activated: None,
                 pending_minimized: None,
+                pending_maximized: None,
+                pending_fullscreen: None,
             });
         }
     }
@@ -236,17 +248,25 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for State {
             Event::State { state: raw } => {
                 let mut activated = false;
                 let mut minimized = false;
+                let mut maximized = false;
+                let mut fullscreen = false;
                 for chunk in raw.chunks_exact(4) {
                     let val = u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                     if val == WlrState::Activated as u32 {
                         activated = true;
                     } else if val == WlrState::Minimized as u32 {
                         minimized = true;
+                    } else if val == WlrState::Maximized as u32 {
+                        maximized = true;
+                    } else if val == WlrState::Fullscreen as u32 {
+                        fullscreen = true;
                     }
                 }
                 if let Some(w) = state.windows.iter_mut().find(|w| &w.handle == handle) {
                     w.pending_activated = Some(activated);
                     w.pending_minimized = Some(minimized);
+                    w.pending_maximized = Some(maximized);
+                    w.pending_fullscreen = Some(fullscreen);
                 }
             }
             Event::Done => {
@@ -262,6 +282,12 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for State {
                     }
                     if let Some(min) = w.pending_minimized.take() {
                         w.minimized = min;
+                    }
+                    if let Some(max) = w.pending_maximized.take() {
+                        w.maximized = max;
+                    }
+                    if let Some(fs) = w.pending_fullscreen.take() {
+                        w.fullscreen = fs;
                     }
                 }
                 state.emit_snapshot();
