@@ -4,7 +4,7 @@ window.eon-settings-window {
     background-color: #12161b;
     color: #edf2f7;
     font-family: "Inter", "DejaVu Sans", sans-serif;
-    border-radius: 4px;
+    border-radius: 8px;
 }
 
 window.eon-settings-window.maximized,

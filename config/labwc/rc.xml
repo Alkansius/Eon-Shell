@@ -14,7 +14,7 @@
       <layout>iconify:close</layout>
       <showTitle>no</showTitle>
     </titlebar>
-    <cornerRadius>4</cornerRadius>
+    <cornerRadius>8</cornerRadius>
     <keepBorder>yes</keepBorder>
     <maximizedDecoration>titlebar</maximizedDecoration>
     <dropShadows>yes</dropShadows>

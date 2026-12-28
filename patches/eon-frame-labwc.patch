@@ -1213,7 +1213,7 @@ index e2ab637..18f71c3 100644
  ssd_set_active(struct ssd *ssd, bool active)
  {
 diff --git a/src/theme.c b/src/theme.c
-index 6eb123a..17ae1e4 100644
+index 6eb123a..304d2ec 100644
 --- a/src/theme.c
 +++ b/src/theme.c
 @@ -210,6 +210,18 @@ load_button(struct theme *theme, struct button *b, enum ssd_active_state active)
@@ -1281,6 +1281,15 @@ index 6eb123a..17ae1e4 100644
  	}, };
  
  	for (size_t i = 0; i < ARRAY_SIZE(buttons); ++i) {
+@@ -1623,7 +1653,7 @@ create_shadow(struct theme *theme, enum ssd_active_state active)
+ 		visible_size, total_size, rc.corner_radius,
+ 		theme->window[active].shadow_color);
+ 	shadow_corner_gradient(theme->window[active].shadow_corner_bottom,
+-		visible_size, total_size, 0,
++		visible_size, total_size, rc.corner_radius,
+ 		theme->window[active].shadow_color);
+ }
+ 
 @@ -1672,6 +1702,15 @@ fill_colors_with_osd_theme(struct theme *theme, float colors[3][4])
  static int
  get_titlebar_height(struct theme *theme)
@@ -1327,7 +1336,7 @@ index 092ca55..75ed285 100644
  
  	/*
 diff --git a/src/view.c b/src/view.c
-index f24a9b9..b7ce7c5 100644
+index f24a9b9..6b3ced5 100644
 --- a/src/view.c
 +++ b/src/view.c
 @@ -1,7 +1,16 @@
@@ -1476,7 +1485,7 @@ index f24a9b9..b7ce7c5 100644
 +
 +	/* Inset Ambience blur slightly inside rounded corners so square blur edges never bleed out */
 +	int blur_inset = (rc.corner_radius > 0 && !view->fullscreen && view->maximized != VIEW_AXIS_BOTH)
-+		? MIN(rc.corner_radius / 2, 2)
++		? MIN(rc.corner_radius / 2, 3)
 +		: 0;
 +	if (blur_inset > 0 && full_w > blur_inset * 4 && full_h > blur_inset * 4) {
 +		rel_x += blur_inset;

@@ -32,7 +32,7 @@ window.csd,
 window.csd decoration,
 window.csd.tiled,
 window.csd.tiled decoration {
-    border-radius: 4px;
+    border-radius: 8px;
     box-shadow: none;
     margin: 0;
 }

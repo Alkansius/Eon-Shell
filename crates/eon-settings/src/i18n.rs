@@ -320,6 +320,8 @@ fn tr_uk(s: &str) -> &str {
         "Allow phone to control EON Music and system volume" => "Дозволити телефону керувати EON Music та гучністю",
         "Files Integration (SFTP)" => "Інтеграція файлів (SFTP)",
         "Mount phone storage in Files (Nautilus) over Wi-Fi" => "Монтувати пам'ять телефону у Файлах по Wi-Fi",
+        "Shared Wallpaper" => "Спільні шпалери",
+        "Sync desktop wallpaper with Sailfish OS Ambience" => "Синхронізувати шпалери робочого столу з Sailfish OS Ambience",
 
         // Administration
         "Clock & Format" => "Годинник і формат",

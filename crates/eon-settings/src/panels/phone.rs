@@ -32,6 +32,8 @@ struct DeviceView {
     allow_clipboard: bool,
     allow_media: bool,
     allow_sftp: bool,
+    #[serde(default = "default_true")]
+    allow_wallpaper: bool,
     #[serde(default)]
     hotspot_enabled: bool,
     #[serde(default)]
@@ -50,6 +52,10 @@ struct ConnectSnapshot {
     #[serde(default)]
     history_count: usize,
     devices: Vec<DeviceView>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn read_connect_snapshot() -> Option<ConnectSnapshot> {
@@ -447,6 +453,16 @@ pub fn build_myphone_panel() -> GtkBox {
                     dev.allow_sftp,
                     move |on| {
                         send_connect_ipc(&format!("perm:{id_sf}:sftp:{}", usize::from(on)));
+                    },
+                ));
+
+                let id_wp = dev.device_id.clone();
+                rows.push(make_switch_row(
+                    "Shared Wallpaper",
+                    Some("Sync desktop wallpaper with Sailfish OS Ambience"),
+                    dev.allow_wallpaper,
+                    move |on| {
+                        send_connect_ipc(&format!("perm:{id_wp}:wallpaper:{}", usize::from(on)));
                     },
                 ));
             }

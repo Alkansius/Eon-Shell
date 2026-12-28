@@ -40,12 +40,12 @@
 @define-color card_bg_color rgba(255, 255, 255, 0.05);
 @define-color popover_bg_color #182029;
 
-/* EON Frame provides crisp 4px rounded corners, borders, shadows & corner buttons */
+/* EON Frame provides crisp 8px rounded corners, borders, shadows & corner buttons */
 window.csd,
 window.csd > decoration,
 window.csd.tiled,
 window.csd.tiled > decoration {
-    border-radius: 4px;
+    border-radius: 8px;
     box-shadow: none;
     outline: none;
 }
