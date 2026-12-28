@@ -1,10 +1,16 @@
 /* EON Window Mode: eon (sharp 0px corners + EON Frame auto-hiding buttons) */
+window,
+window.background,
 window.csd,
 window.csd decoration,
 window.csd.tiled,
 window.csd.tiled decoration,
 window.csd.maximized,
-window.csd.fullscreen {
+window.csd.fullscreen,
+window.ssd,
+window.solid-csd,
+headerbar,
+.titlebar {
     border-radius: 0;
     box-shadow: none;
     margin: 0;

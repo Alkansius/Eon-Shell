@@ -1,6 +1,8 @@
 /* EON-DE Obsidian + Cyan visual theme for GTK3 applications
  * (Thunar, Mousepad, GNOME Disks, Xarchiver, etc.)
  */
+@import url("window-mode.css");
+
 @define-color theme_bg_color #12161b;
 @define-color theme_fg_color #edf2f7;
 @define-color theme_base_color #101419;
@@ -185,5 +187,3 @@ paned > separator {
     min-width: 1px;
     min-height: 1px;
 }
-
-@import url("window-mode.css");

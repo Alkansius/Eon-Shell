@@ -70,17 +70,31 @@ pub fn gtk4_window_css(mode: WindowMode) -> &'static str {
     match mode {
         WindowMode::Eon => {
             r#"/* EON Window Mode: eon (sharp 0px corners + EON Frame auto-hiding buttons) */
+:root {
+    --window-radius: 0px;
+}
+
+window,
+window.background,
 window.csd,
 window.csd > decoration,
 window.csd.tiled,
 window.csd.tiled > decoration,
 window.csd.maximized,
 window.csd.fullscreen,
+window.solid-csd,
 window.eon-settings-window,
 window.eon-phone-window {
-    border-radius: 0;
+    --window-radius: 0px;
+    border-radius: 0px;
     box-shadow: none;
     outline: none;
+}
+
+window.csd headerbar,
+window.csd .top-bar,
+window.csd .bottom-bar {
+    border-radius: 0px;
 }
 
 window.csd headerbar windowcontrols,
@@ -112,10 +126,15 @@ window.dialog headerbar windowcontrols > button {
         }
         WindowMode::Standard => {
             r#"/* EON Window Mode: standard (rounded 12px corners + native headerbar buttons) */
+:root {
+    --window-radius: 12px;
+}
+
 window.csd,
 window.csd > decoration,
 window.eon-settings-window,
 window.eon-phone-window {
+    --window-radius: 12px;
     border-radius: 12px;
     outline: none;
 }
@@ -128,7 +147,8 @@ window.eon-settings-window.maximized,
 window.eon-settings-window.fullscreen,
 window.eon-phone-window.maximized,
 window.eon-phone-window.fullscreen {
-    border-radius: 0;
+    --window-radius: 0px;
+    border-radius: 0px;
 }
 
 window.csd headerbar windowcontrols,
@@ -150,12 +170,18 @@ pub fn gtk3_window_css(mode: WindowMode) -> &'static str {
     match mode {
         WindowMode::Eon => {
             r#"/* EON Window Mode: eon (sharp 0px corners + EON Frame auto-hiding buttons) */
+window,
+window.background,
 window.csd,
 window.csd decoration,
 window.csd.tiled,
 window.csd.tiled decoration,
 window.csd.maximized,
-window.csd.fullscreen {
+window.csd.fullscreen,
+window.ssd,
+window.solid-csd,
+headerbar,
+.titlebar {
     border-radius: 0;
     box-shadow: none;
     margin: 0;
@@ -345,10 +371,12 @@ mod tests {
     #[test]
     fn css_snippets_match_mode_geometry() {
         let eon4 = gtk4_window_css(WindowMode::Eon);
-        assert!(eon4.contains("border-radius: 0;"));
+        assert!(eon4.contains("--window-radius: 0px;"));
+        assert!(eon4.contains("border-radius: 0px;"));
         assert!(eon4.contains("opacity: 0;"));
 
         let std4 = gtk4_window_css(WindowMode::Standard);
+        assert!(std4.contains("--window-radius: 12px;"));
         assert!(std4.contains("border-radius: 12px;"));
         assert!(std4.contains("opacity: 1;"));
 

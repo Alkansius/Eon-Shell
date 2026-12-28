@@ -2,6 +2,8 @@
  * Accent colors are intentionally NOT hardcoded so GNOME Settings -> Appearance
  * controls the live accent color natively across all GTK4/Libadwaita apps!
  */
+@import url("window-mode.css");
+@import url("accent.css");
 
 :root {
     --window-bg-color: #12161b;
@@ -109,6 +111,3 @@ scrollbar > range > trough > slider {
 scrollbar > range > trough > slider:hover {
     background-color: var(--accent-bg-color);
 }
-
-@import url("window-mode.css");
-@import url("accent.css");

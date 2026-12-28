@@ -1,15 +1,29 @@
 /* EON Window Mode: eon (sharp 0px corners + EON Frame auto-hiding buttons) */
+:root {
+    --window-radius: 0px;
+}
+
+window,
+window.background,
 window.csd,
 window.csd > decoration,
 window.csd.tiled,
 window.csd.tiled > decoration,
 window.csd.maximized,
 window.csd.fullscreen,
+window.solid-csd,
 window.eon-settings-window,
 window.eon-phone-window {
-    border-radius: 0;
+    --window-radius: 0px;
+    border-radius: 0px;
     box-shadow: none;
     outline: none;
+}
+
+window.csd headerbar,
+window.csd .top-bar,
+window.csd .bottom-bar {
+    border-radius: 0px;
 }
 
 window.csd headerbar windowcontrols,
