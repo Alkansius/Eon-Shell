@@ -28,7 +28,7 @@
     <osd show="yes" style="thumbnail" />
   </windowSwitcher>
 
-  <desktops number="1" popupTime="0" />
+  <desktops number="4" popupTime="0" />
 
   <keyboard>
     <default />
@@ -82,6 +82,33 @@
     </keybind>
     <keybind key="A-S-Tab">
       <action name="PreviousWindow" />
+    </keybind>
+    <keybind key="W-s">
+      <action name="ToggleExpo" />
+    </keybind>
+    <keybind key="C-Left">
+      <action name="GoToDesktop" to="left" wrap="no" />
+    </keybind>
+    <keybind key="C-Right">
+      <action name="GoToDesktop" to="right" wrap="no" />
+    </keybind>
+    <keybind key="C-Up">
+      <action name="GoToDesktop" to="up" wrap="no" />
+    </keybind>
+    <keybind key="C-Down">
+      <action name="GoToDesktop" to="down" wrap="no" />
+    </keybind>
+    <keybind key="W-1">
+      <action name="GoToDesktop" to="1" />
+    </keybind>
+    <keybind key="W-2">
+      <action name="GoToDesktop" to="2" />
+    </keybind>
+    <keybind key="W-3">
+      <action name="GoToDesktop" to="3" />
+    </keybind>
+    <keybind key="W-4">
+      <action name="GoToDesktop" to="4" />
     </keybind>
     <keybind key="XF86AudioRaiseVolume">
       <action name="Execute" command="eon-dock --volume-up" />

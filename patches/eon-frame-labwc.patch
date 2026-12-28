@@ -10,6 +10,69 @@ index 20ea3c6..1489903 100644
  
  void kde_server_decoration_finish(void);
  void xdg_server_decoration_finish(void);
+diff --git a/include/expo.h b/include/expo.h
+new file mode 100644
+index 0000000..c7ac5b0
+--- /dev/null
++++ b/include/expo.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LABWC_EXPO_H
++#define LABWC_EXPO_H
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <xkbcommon/xkbcommon.h>
++
++struct workspace;
++
++bool expo_is_active(void);
++bool expo_is_grid_open(void);
++bool expo_point_in_viewport(double lx, double ly);
++
++void expo_open(void);
++void expo_close(struct workspace *target);
++void expo_close_selected(void);
++void expo_toggle(void);
++void expo_switch_to(struct workspace *target);
++void expo_finish_immediate(void);
++
++bool expo_handle_key(xkb_keysym_t sym, uint32_t mods);
++void expo_handle_motion(double lx, double ly);
++void expo_handle_button_press(uint32_t button, double lx, double ly);
++void expo_handle_button_release(uint32_t button, double lx, double ly);
++void expo_handle_swipe_direction(double dx, double dy);
++
++#endif /* LABWC_EXPO_H */
+diff --git a/include/labwc.h b/include/labwc.h
+index a2cfc9b..9157bc4 100644
+--- a/include/labwc.h
++++ b/include/labwc.h
+@@ -20,6 +20,7 @@ enum input_mode {
+ 	LAB_INPUT_STATE_RESIZE,
+ 	LAB_INPUT_STATE_MENU,
+ 	LAB_INPUT_STATE_CYCLE, /* a.k.a. window switching */
++	LAB_INPUT_STATE_EXPO,  /* Unity-style 2x2 workspace canvas */
+ };
+ 
+ struct seat {
+@@ -168,6 +169,7 @@ struct server {
+ 	struct wlr_compositor *compositor;
+ 
+ 	struct wl_event_source *sighup_source;
++	struct wl_event_source *sigusr2_source;
+ 	struct wl_event_source *sigint_source;
+ 	struct wl_event_source *sigterm_source;
+ 	struct wl_event_source *sigchld_source;
+@@ -250,6 +252,8 @@ struct server {
+ 	struct wlr_scene_tree *unmanaged_tree;
+ #endif
+ 	struct wlr_scene_tree *cycle_preview_tree;
++	/* Tree for Unity-style 2x2 Expo workspace canvas (below top layer dock) */
++	struct wlr_scene_tree *expo_tree;
+ 	/* Tree for built in menu */
+ 	struct wlr_scene_tree *menu_tree;
+ 
 diff --git a/include/ssd-internal.h b/include/ssd-internal.h
 index 600b907..48381a5 100644
 --- a/include/ssd-internal.h
@@ -103,6 +166,51 @@ index 3dabf3b..db46d91 100644
  
  void view_init(struct view *view);
  void view_destroy(struct view *view);
+diff --git a/src/action.c b/src/action.c
+index aaa54be..35930a8 100644
+--- a/src/action.c
++++ b/src/action.c
+@@ -20,6 +20,7 @@
+ #include "common/string-helpers.h"
+ #include "config/rcxml.h"
+ #include "cycle.h"
++#include "expo.h"
+ #include "debug.h"
+ #include "input/keyboard.h"
+ #include "input/key-state.h"
+@@ -140,6 +141,7 @@ struct action_arg_list {
+ 	X(ZOOM_IN, "ZoomIn") \
+ 	X(ZOOM_OUT, "ZoomOut") \
+ 	X(TOGGLE_SHOW_DESKTOP, "ToggleShowDesktop") \
++	X(TOGGLE_EXPO, "ToggleExpo") \
+ 	X(WARP_CURSOR, "WarpCursor") \
+ 	X(HIDE_CURSOR, "HideCursor") \
+ 	X(DEBUG_TOGGLE_KEY_STATE_INDICATOR, "DebugToggleKeyStateIndicator")
+@@ -1399,8 +1401,12 @@ run_action(struct view *view, struct action *action,
+ 			}
+ 		}
+ 		if (follow) {
+-			workspaces_switch_to(target_workspace,
+-				/*update_focus*/ true);
++			if (action->type == ACTION_TYPE_GO_TO_DESKTOP) {
++				expo_switch_to(target_workspace);
++			} else {
++				workspaces_switch_to(target_workspace,
++					/*update_focus*/ true);
++			}
+ 		}
+ 		break;
+ 	}
+@@ -1608,6 +1614,9 @@ run_action(struct view *view, struct action *action,
+ 	case ACTION_TYPE_TOGGLE_SHOW_DESKTOP:
+ 		show_desktop_toggle();
+ 		break;
++	case ACTION_TYPE_TOGGLE_EXPO:
++		expo_toggle();
++		break;
+ 	case ACTION_TYPE_WARP_CURSOR: {
+ 		const char *to = action_get_str(action, "to", "output");
+ 		const char *x = action_get_str(action, "x", "center");
 diff --git a/src/decorations/xdg-deco.c b/src/decorations/xdg-deco.c
 index e195e02..acb0ddb 100644
 --- a/src/decorations/xdg-deco.c
@@ -190,8 +298,1686 @@ index ba0946a..8cae5eb 100644
  			case LAB_NODE_SSD_ROOT:
  			case LAB_NODE_TITLE:
  			case LAB_NODE_TITLEBAR:
+diff --git a/src/expo.c b/src/expo.c
+new file mode 100644
+index 0000000..f89b3a2
+--- /dev/null
++++ b/src/expo.c
+@@ -0,0 +1,1672 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#define _POSIX_C_SOURCE 200809L
++#include "expo.h"
++#include <cairo.h>
++#include <linux/input-event-codes.h>
++#include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <time.h>
++#include <wlr/render/allocator.h>
++#include <wlr/render/pass.h>
++#include <wlr/render/swapchain.h>
++#include <wlr/render/wlr_renderer.h>
++#include <wlr/types/wlr_buffer.h>
++#include <wlr/types/wlr_cursor.h>
++#include <wlr/types/wlr_keyboard.h>
++#include <wlr/types/wlr_output_layout.h>
++#include <wlr/types/wlr_scene.h>
++#include <xkbcommon/xkbcommon-keysyms.h>
++#include "buffer.h"
++#include "common/list.h"
++#include "common/mem.h"
++#include "common/scene-helpers.h"
++#include "config/rcxml.h"
++#include "cycle.h"
++#include "input/cursor.h"
++#include "input/keyboard.h"
++#include "labwc.h"
++#include "menu/menu.h"
++#include "output.h"
++#include "session-lock.h"
++#include "theme.h"
++#include "view.h"
++#include "workspaces.h"
++
++#define EXPO_OPEN_DURATION_MS  320.0
++#define EXPO_CLOSE_DURATION_MS 260.0
++#define EXPO_SLIDE_DURATION_MS 200.0
++#define EXPO_TICK_MS           16
++#define EXPO_DRAG_THRESHOLD    8.0
++#define EXPO_MAX_TILES         16
++#ifndef M_PI
++#define M_PI 3.14159265358979323846
++#endif
++#ifndef M_PI_2
++#define M_PI_2 1.57079632679489661923
++#endif
++
++enum expo_phase {
++	EXPO_PHASE_IDLE = 0,
++	EXPO_PHASE_OPENING,
++	EXPO_PHASE_OPEN,
++	EXPO_PHASE_CLOSING,
++	EXPO_PHASE_SLIDING,
++};
++
++struct expo_thumb {
++	struct wl_list link;
++	struct view *view;
++	struct workspace *ws;
++	int ws_idx;
++	int col;
++	int row;
++	/* Geometry relative to output usable area top-left */
++	double rel_x;
++	double rel_y;
++	double rel_w;
++	double rel_h;
++	struct wlr_buffer *buffer;
++	struct wlr_scene_buffer *sbuf;
++	struct wlr_scene_rect *border[4];
++};
++
++struct expo_tile_scene {
++	struct workspace *ws;
++	int ws_idx;
++	int col;
++	int row;
++	struct wlr_scene_buffer *bg;
++	struct wlr_scene_rect *bg_fallback;
++	struct wlr_scene_rect *dim;
++	struct wlr_scene_buffer *badge;
++	struct wlr_scene_buffer *badge_active;
++	struct wlr_scene_rect *border[4];
++};
++
++struct expo_output {
++	struct wl_list link;
++	struct output *output;
++	struct wlr_box output_box;
++	struct wlr_box usable; /* layout coords, right of eon-dock */
++	struct wlr_scene_tree *tree;
++	struct wlr_scene_rect *backdrop;
++	struct wlr_scene_tree *tiles_tree;
++	struct wlr_scene_tree *thumbs_tree;
++	struct wlr_scene_tree *chrome_tree;
++	struct wlr_scene_rect *active_border[4];
++	struct wlr_scene_tree *drag_tree;
++	struct expo_tile_scene tiles[EXPO_MAX_TILES];
++	int nr_tiles;
++	struct wl_list thumbs; /* struct expo_thumb.link */
++};
++
++static struct {
++	bool initialized;
++	enum expo_phase phase;
++	struct wl_list outputs; /* struct expo_output.link */
++	struct wl_event_source *timer;
++	uint64_t anim_start_ms;
++	double anim_duration_ms;
++	double anim_from;
++	double anim_to;
++	double progress; /* 0.0 = single workspace full screen, 1.0 = full grid */
++
++	int cols;
++	int rows;
++	int nr_ws;
++
++	struct workspace *orig_ws;
++	struct workspace *selected_ws;
++	struct workspace *hover_ws;
++	struct workspace *target_ws;
++
++	int from_col;
++	int from_row;
++	int to_col;
++	int to_row;
++
++	/* Drag-and-drop state */
++	struct view *pressed_view;
++	struct workspace *pressed_ws;
++	struct expo_thumb *drag_thumb;
++	double press_x;
++	double press_y;
++	double cursor_x;
++	double cursor_y;
++	bool dragging;
++
++	/* Cached unblurred wallpaper thumbnail */
++	struct lab_data_buffer *wp_buf;
++	time_t wp_mtime;
++	char wp_path[512];
++} expo;
++
++static void
++expo_ensure_init(void)
++{
++	if (!expo.initialized) {
++		wl_list_init(&expo.outputs);
++		expo.initialized = true;
++	}
++}
++
++static uint64_t
++now_ms(void)
++{
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
++}
++
++static void
++write_expo_state(bool open)
++{
++	const char *runtime = getenv("XDG_RUNTIME_DIR");
++	if (!runtime || !*runtime) {
++		return;
++	}
++	char path[512];
++	if (snprintf(path, sizeof(path), "%s/eon-expo.state", runtime)
++			>= (int)sizeof(path)) {
++		return;
++	}
++	FILE *fp = fopen(path, "w");
++	if (!fp) {
++		return;
++	}
++	fputs(open ? "1\n" : "0\n", fp);
++	fclose(fp);
++}
++
++static bool
++view_is_alive(struct view *target)
++{
++	if (!target) {
++		return false;
++	}
++	struct view *view;
++	wl_list_for_each(view, &server.views, link) {
++		if (view == target) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static bool
++workspace_is_alive(struct workspace *target)
++{
++	if (!target) {
++		return false;
++	}
++	struct workspace *ws;
++	wl_list_for_each(ws, &server.workspaces.all, link) {
++		if (ws == target) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static int
++workspace_to_index(struct workspace *target)
++{
++	int idx = 0;
++	struct workspace *ws;
++	wl_list_for_each(ws, &server.workspaces.all, link) {
++		if (ws == target) {
++			return idx;
++		}
++		idx++;
++	}
++	return 0;
++}
++
++static struct workspace *
++workspace_from_index(int target_idx)
++{
++	int idx = 0;
++	struct workspace *ws;
++	wl_list_for_each(ws, &server.workspaces.all, link) {
++		if (idx == target_idx) {
++			return ws;
++		}
++		idx++;
++	}
++	return NULL;
++}
++
++static void
++compute_grid_dims(void)
++{
++	int count = wl_list_length(&server.workspaces.all);
++	if (count < 1) {
++		count = 1;
++	}
++	if (count > EXPO_MAX_TILES) {
++		count = EXPO_MAX_TILES;
++	}
++	expo.nr_ws = count;
++	if (count == 1) {
++		expo.cols = 1;
++		expo.rows = 1;
++	} else {
++		expo.cols = 2;
++		expo.rows = (count + 1) / 2;
++	}
++}
++
++static void
++index_to_cell(int idx, int *col, int *row)
++{
++	*col = idx % expo.cols;
++	*row = idx / expo.cols;
++}
++
++static void
++ensure_wallpaper_loaded(void)
++{
++	const char *runtime = getenv("XDG_RUNTIME_DIR");
++	const char *candidates[4] = { NULL, NULL, NULL, NULL };
++	char p_thumb[512] = {0};
++	char p_blur[512] = {0};
++	int n = 0;
++
++	if (runtime && *runtime) {
++		if (snprintf(p_thumb, sizeof(p_thumb), "%s/eon-wallpaper-thumb.png", runtime)
++				< (int)sizeof(p_thumb)) {
++			candidates[n++] = p_thumb;
++		}
++		if (snprintf(p_blur, sizeof(p_blur), "%s/eon-ambience-blur.png", runtime)
++				< (int)sizeof(p_blur)) {
++			candidates[n++] = p_blur;
++		}
++	}
++	candidates[n++] = "/usr/share/backgrounds/eon-os/default.png";
++	candidates[n++] = "/usr/share/backgrounds/eon-os/1.png";
++
++	const char *chosen = NULL;
++	struct stat st;
++	for (int i = 0; i < n; i++) {
++		if (candidates[i] && stat(candidates[i], &st) == 0 && S_ISREG(st.st_mode)) {
++			chosen = candidates[i];
++			break;
++		}
++	}
++	if (!chosen) {
++		return;
++	}
++	if (expo.wp_buf && strcmp(expo.wp_path, chosen) == 0 && st.st_mtime == expo.wp_mtime) {
++		return;
++	}
++
++	cairo_surface_t *raw = cairo_image_surface_create_from_png(chosen);
++	if (!raw || cairo_surface_status(raw) != CAIRO_STATUS_SUCCESS) {
++		if (raw) {
++			cairo_surface_destroy(raw);
++		}
++		return;
++	}
++	int w = cairo_image_surface_get_width(raw);
++	int h = cairo_image_surface_get_height(raw);
++	if (w <= 0 || h <= 0) {
++		cairo_surface_destroy(raw);
++		return;
++	}
++	cairo_surface_t *argb = raw;
++	if (cairo_image_surface_get_format(raw) != CAIRO_FORMAT_ARGB32) {
++		argb = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
++		cairo_t *cr = cairo_create(argb);
++		cairo_set_source_surface(cr, raw, 0, 0);
++		cairo_paint(cr);
++		cairo_destroy(cr);
++		cairo_surface_destroy(raw);
++	}
++	struct lab_data_buffer *next = buffer_adopt_cairo_surface(argb);
++	if (!next) {
++		cairo_surface_destroy(argb);
++		return;
++	}
++	if (expo.wp_buf) {
++		wlr_buffer_drop(&expo.wp_buf->base);
++	}
++	expo.wp_buf = next;
++	expo.wp_mtime = st.st_mtime;
++	snprintf(expo.wp_path, sizeof(expo.wp_path), "%s", chosen);
++}
++
++static struct wlr_fbox
++cover_source_box(int buf_w, int buf_h, int dst_w, int dst_h)
++{
++	struct wlr_fbox src = { .x = 0, .y = 0, .width = buf_w, .height = buf_h };
++	if (buf_w <= 0 || buf_h <= 0 || dst_w <= 0 || dst_h <= 0) {
++		return src;
++	}
++	double buf_aspect = (double)buf_w / (double)buf_h;
++	double dst_aspect = (double)dst_w / (double)dst_h;
++	if (buf_aspect > dst_aspect) {
++		double new_w = (double)buf_h * dst_aspect;
++		src.x = ((double)buf_w - new_w) * 0.5;
++		src.width = new_w;
++	} else if (buf_aspect < dst_aspect) {
++		double new_h = (double)buf_w / dst_aspect;
++		src.y = ((double)buf_h - new_h) * 0.5;
++		src.height = new_h;
++	}
++	return src;
++}
++
++static bool
++intersect_box(const struct wlr_box *a, const struct wlr_box *b, struct wlr_box *out)
++{
++	int x0 = a->x > b->x ? a->x : b->x;
++	int y0 = a->y > b->y ? a->y : b->y;
++	int x1 = (a->x + a->width) < (b->x + b->width)
++		? (a->x + a->width) : (b->x + b->width);
++	int y1 = (a->y + a->height) < (b->y + b->height)
++		? (a->y + a->height) : (b->y + b->height);
++	if (x1 <= x0 || y1 <= y0) {
++		return false;
++	}
++	out->x = x0;
++	out->y = y0;
++	out->width = x1 - x0;
++	out->height = y1 - y0;
++	return true;
++}
++
++static bool
++clip_buffer_to_box(struct wlr_scene_buffer *sbuf,
++		double dx, double dy, double dw, double dh,
++		const struct wlr_fbox *base_src,
++		const struct wlr_box *clip)
++{
++	if (!sbuf || dw <= 0.5 || dh <= 0.5 || clip->width <= 0 || clip->height <= 0) {
++		if (sbuf) {
++			wlr_scene_node_set_enabled(&sbuf->node, false);
++		}
++		return false;
++	}
++	double x0 = fmax(dx, (double)clip->x);
++	double y0 = fmax(dy, (double)clip->y);
++	double x1 = fmin(dx + dw, (double)(clip->x + clip->width));
++	double y1 = fmin(dy + dh, (double)(clip->y + clip->height));
++	if (x1 - x0 < 1.0 || y1 - y0 < 1.0) {
++		wlr_scene_node_set_enabled(&sbuf->node, false);
++		return false;
++	}
++	double fx0 = (x0 - dx) / dw;
++	double fy0 = (y0 - dy) / dh;
++	double fx1 = (x1 - dx) / dw;
++	double fy1 = (y1 - dy) / dh;
++	struct wlr_fbox src = {
++		.x = base_src->x + base_src->width * fx0,
++		.y = base_src->y + base_src->height * fy0,
++		.width = base_src->width * (fx1 - fx0),
++		.height = base_src->height * (fy1 - fy0),
++	};
++	int ix = (int)llround(x0);
++	int iy = (int)llround(y0);
++	int iw = (int)llround(x1) - ix;
++	int ih = (int)llround(y1) - iy;
++	if (iw < 1 || ih < 1 || src.width < 0.05 || src.height < 0.05) {
++		wlr_scene_node_set_enabled(&sbuf->node, false);
++		return false;
++	}
++	wlr_scene_node_set_enabled(&sbuf->node, true);
++	wlr_scene_node_set_position(&sbuf->node, ix, iy);
++	wlr_scene_buffer_set_source_box(sbuf, &src);
++	wlr_scene_buffer_set_dest_size(sbuf, iw, ih);
++	return true;
++}
++
++static void
++place_rect_clipped(struct wlr_scene_rect *rect,
++		int x, int y, int w, int h,
++		const struct wlr_box *clip)
++{
++	if (!rect) {
++		return;
++	}
++	struct wlr_box want = { .x = x, .y = y, .width = w, .height = h };
++	struct wlr_box out;
++	if (!intersect_box(&want, clip, &out)) {
++		wlr_scene_node_set_enabled(&rect->node, false);
++		return;
++	}
++	wlr_scene_node_set_enabled(&rect->node, true);
++	wlr_scene_node_set_position(&rect->node, out.x, out.y);
++	wlr_scene_rect_set_size(rect, out.width, out.height);
++}
++
++static void
++place_border_rects(struct wlr_scene_rect *border[4],
++		const struct wlr_box *box, int thickness,
++		const struct wlr_box *clip)
++{
++	/* top, bottom, left, right */
++	place_rect_clipped(border[0], box->x, box->y, box->width, thickness, clip);
++	place_rect_clipped(border[1], box->x, box->y + box->height - thickness,
++		box->width, thickness, clip);
++	place_rect_clipped(border[2], box->x, box->y + thickness,
++		thickness, box->height - 2 * thickness, clip);
++	place_rect_clipped(border[3], box->x + box->width - thickness, box->y + thickness,
++		thickness, box->height - 2 * thickness, clip);
++}
++
++static void
++get_accent_color(float out[4])
++{
++	if (rc.theme) {
++		memcpy(out, rc.theme->osd_window_switcher_thumbnail.item_active_border_color,
++			sizeof(float) * 4);
++		if (out[3] > 0.05f) {
++			return;
++		}
++	}
++	/* EON cyan fallback (#37c7c9) */
++	out[0] = 0.216f;
++	out[1] = 0.780f;
++	out[2] = 0.788f;
++	out[3] = 1.0f;
++}
++
++static struct lab_data_buffer *
++create_badge_buffer(int ws_num, bool active)
++{
++	const int w = 26;
++	const int h = 22;
++	cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
++	if (!surface || cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
++		if (surface) {
++			cairo_surface_destroy(surface);
++		}
++		return NULL;
++	}
++	cairo_t *cr = cairo_create(surface);
++	const double r = 4.0;
++	const double x = 0.5, y = 0.5, rw = w - 1.0, rh = h - 1.0;
++
++	cairo_new_sub_path(cr);
++	cairo_arc(cr, x + rw - r, y + r, r, -M_PI_2, 0);
++	cairo_arc(cr, x + rw - r, y + rh - r, r, 0, M_PI_2);
++	cairo_arc(cr, x + r, y + rh - r, r, M_PI_2, M_PI);
++	cairo_arc(cr, x + r, y + r, r, M_PI, 3 * M_PI_2);
++	cairo_close_path(cr);
++
++	cairo_set_source_rgba(cr, 0.04, 0.06, 0.085, 0.76);
++	cairo_fill_preserve(cr);
++
++	float acc[4];
++	get_accent_color(acc);
++	if (active) {
++		cairo_set_source_rgba(cr, acc[0], acc[1], acc[2], 0.90);
++	} else {
++		cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.22);
++	}
++	cairo_set_line_width(cr, 1.0);
++	cairo_stroke(cr);
++
++	char label[16];
++	snprintf(label, sizeof(label), "%d", ws_num);
++	cairo_select_font_face(cr, "Inter", CAIRO_FONT_SLANT_NORMAL,
++		CAIRO_FONT_WEIGHT_BOLD);
++	cairo_set_font_size(cr, 12.0);
++	cairo_text_extents_t ext;
++	cairo_text_extents(cr, label, &ext);
++	double tx = (w - ext.width) * 0.5 - ext.x_bearing;
++	double ty = (h - ext.height) * 0.5 - ext.y_bearing;
++	if (active) {
++		cairo_set_source_rgba(cr, acc[0], acc[1], acc[2], 1.0);
++	} else {
++		cairo_set_source_rgba(cr, 0.90, 0.93, 0.96, 0.92);
++	}
++	cairo_move_to(cr, tx, ty);
++	cairo_show_text(cr, label);
++	cairo_destroy(cr);
++	cairo_surface_flush(surface);
++
++	struct lab_data_buffer *buf = buffer_adopt_cairo_surface(surface);
++	if (!buf) {
++		cairo_surface_destroy(surface);
++		return NULL;
++	}
++	return buf;
++}
++
++static void
++render_view_node(struct wlr_render_pass *pass,
++		struct wlr_scene_node *node, int x, int y, bool is_root)
++{
++	if (!is_root && !node->enabled) {
++		return;
++	}
++	switch (node->type) {
++	case WLR_SCENE_NODE_TREE: {
++		struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
++		struct wlr_scene_node *child;
++		wl_list_for_each(child, &tree->children, link) {
++			render_view_node(pass, child, x + node->x, y + node->y, false);
++		}
++		break;
++	}
++	case WLR_SCENE_NODE_BUFFER: {
++		struct wlr_scene_buffer *scene_buffer =
++			wlr_scene_buffer_from_node(node);
++		if (!scene_buffer->buffer) {
++			break;
++		}
++		struct wlr_client_buffer *client_buffer =
++			wlr_client_buffer_get(scene_buffer->buffer);
++		if (!client_buffer || !client_buffer->texture || scene_buffer->opacity <= 0.0f) {
++			break;
++		}
++		int dw = scene_buffer->dst_width > 0
++			? scene_buffer->dst_width : scene_buffer->buffer->width;
++		int dh = scene_buffer->dst_height > 0
++			? scene_buffer->dst_height : scene_buffer->buffer->height;
++		wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
++			.texture = client_buffer->texture,
++			.src_box = scene_buffer->src_box,
++			.dst_box = {
++				.x = x + node->x,
++				.y = y + node->y,
++				.width = dw,
++				.height = dh,
++			},
++			.transform = scene_buffer->transform,
++			.alpha = scene_buffer->opacity < 1.0f ? &scene_buffer->opacity : NULL,
++		});
++		break;
++	}
++	case WLR_SCENE_NODE_RECT: {
++		struct wlr_scene_rect *rect = wlr_scene_rect_from_node(node);
++		if (rect->width <= 0 || rect->height <= 0 || rect->color[3] <= 0.0f) {
++			break;
++		}
++		wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
++			.box = {
++				.x = x + node->x,
++				.y = y + node->y,
++				.width = rect->width,
++				.height = rect->height,
++			},
++			.color = {
++				.r = rect->color[0],
++				.g = rect->color[1],
++				.b = rect->color[2],
++				.a = rect->color[3],
++			},
++			.blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
++		});
++		break;
++	}
++	}
++}
++
++static struct wlr_buffer *
++render_view_thumb(struct output *output, struct view *view)
++{
++	if (!view || !view->content_tree || !output || !output->wlr_output
++			|| !output->wlr_output->swapchain) {
++		return NULL;
++	}
++	if (view->current.width <= 0 || view->current.height <= 0) {
++		return NULL;
++	}
++	struct wlr_buffer *buffer = wlr_allocator_create_buffer(server.allocator,
++		view->current.width, view->current.height,
++		&output->wlr_output->swapchain->format);
++	if (!buffer) {
++		return NULL;
++	}
++	struct wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(
++		server.renderer, buffer, NULL);
++	if (!pass) {
++		wlr_buffer_drop(buffer);
++		return NULL;
++	}
++	/* Clear to transparent first */
++	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
++		.box = { 0, 0, view->current.width, view->current.height },
++		.color = { 0.0f, 0.0f, 0.0f, 0.0f },
++		.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
++	});
++	render_view_node(pass, &view->content_tree->node,
++		-view->content_tree->node.x, -view->content_tree->node.y, true);
++	if (!wlr_render_pass_submit(pass)) {
++		wlr_buffer_drop(buffer);
++		return NULL;
++	}
++	return buffer;
++}
++
++static void
++destroy_expo_thumbs(struct expo_output *eo)
++{
++	struct expo_thumb *th, *tmp;
++	wl_list_for_each_safe(th, tmp, &eo->thumbs, link) {
++		if (th->sbuf) {
++			wlr_scene_node_destroy(&th->sbuf->node);
++		}
++		for (int i = 0; i < 4; i++) {
++			if (th->border[i]) {
++				wlr_scene_node_destroy(&th->border[i]->node);
++			}
++		}
++		if (th->buffer) {
++			wlr_buffer_drop(th->buffer);
++		}
++		wl_list_remove(&th->link);
++		free(th);
++	}
++}
++
++static void
++populate_expo_thumbs(struct expo_output *eo)
++{
++	destroy_expo_thumbs(eo);
++	float win_border[4] = { 0.30f, 0.38f, 0.46f, 0.72f };
++
++	/* Bottom-to-top stacking order */
++	struct view *view;
++	wl_list_for_each_reverse(view, &server.views, link) {
++		if (!view->mapped || view->minimized) {
++			continue;
++		}
++		if (view->output != eo->output && !view->visible_on_all_workspaces) {
++			continue;
++		}
++		if (!view->workspace || view->current.width <= 0 || view->current.height <= 0) {
++			continue;
++		}
++		struct workspace *ws = view->visible_on_all_workspaces
++			? server.workspaces.current : view->workspace;
++		int ws_idx = workspace_to_index(ws);
++		if (ws_idx < 0 || ws_idx >= expo.nr_ws) {
++			continue;
++		}
++		struct wlr_buffer *buf = render_view_thumb(eo->output, view);
++		if (!buf) {
++			continue;
++		}
++		struct expo_thumb *th = znew(*th);
++		th->view = view;
++		th->ws = ws;
++		th->ws_idx = ws_idx;
++		index_to_cell(ws_idx, &th->col, &th->row);
++		th->rel_x = (double)(view->current.x - eo->usable.x);
++		th->rel_y = (double)(view->current.y - eo->usable.y);
++		th->rel_w = (double)view->current.width;
++		th->rel_h = (double)view->current.height;
++		th->buffer = buf;
++		th->sbuf = lab_wlr_scene_buffer_create(eo->thumbs_tree, buf);
++		for (int i = 0; i < 4; i++) {
++			th->border[i] = lab_wlr_scene_rect_create(eo->thumbs_tree,
++				1, 1, win_border);
++		}
++		wl_list_append(&eo->thumbs, &th->link);
++	}
++}
++
++static void
++destroy_expo_outputs(void)
++{
++	struct expo_output *eo, *tmp;
++	wl_list_for_each_safe(eo, tmp, &expo.outputs, link) {
++		destroy_expo_thumbs(eo);
++		if (eo->tree) {
++			wlr_scene_node_destroy(&eo->tree->node);
++		}
++		wl_list_remove(&eo->link);
++		free(eo);
++	}
++}
++
++static void
++create_expo_outputs(void)
++{
++	destroy_expo_outputs();
++	ensure_wallpaper_loaded();
++	compute_grid_dims();
++
++	float acc[4];
++	get_accent_color(acc);
++	float inactive_border[4] = { 0.16f, 0.19f, 0.22f, 0.20f };
++	float backdrop_color[4] = { 0.025f, 0.035f, 0.055f, 1.0f };
++	float fallback_bg[4] = { 0.051f, 0.078f, 0.110f, 1.0f };
++
++	struct output *output;
++	wl_list_for_each(output, &server.outputs, link) {
++		if (!output_is_usable(output)) {
++			continue;
++		}
++		struct expo_output *eo = znew(*eo);
++		eo->output = output;
++		wl_list_init(&eo->thumbs);
++		wlr_output_layout_get_box(server.output_layout,
++			output->wlr_output, &eo->output_box);
++		eo->usable = output_usable_area_in_layout_coords(output);
++		if (eo->usable.width <= 0 || eo->usable.height <= 0) {
++			eo->usable = eo->output_box;
++		}
++
++		eo->tree = lab_wlr_scene_tree_create(server.expo_tree);
++		eo->backdrop = lab_wlr_scene_rect_create(eo->tree,
++			eo->usable.width, eo->usable.height, backdrop_color);
++		wlr_scene_node_set_position(&eo->backdrop->node,
++			eo->usable.x, eo->usable.y);
++
++		eo->tiles_tree = lab_wlr_scene_tree_create(eo->tree);
++		eo->thumbs_tree = lab_wlr_scene_tree_create(eo->tree);
++		eo->chrome_tree = lab_wlr_scene_tree_create(eo->tree);
++		eo->drag_tree = lab_wlr_scene_tree_create(eo->tree);
++
++		for (int i = 0; i < 4; i++) {
++			eo->active_border[i] = lab_wlr_scene_rect_create(
++				eo->chrome_tree, 1, 1, acc);
++			wlr_scene_node_set_enabled(&eo->active_border[i]->node, false);
++		}
++
++		int idx = 0;
++		struct workspace *ws;
++		wl_list_for_each(ws, &server.workspaces.all, link) {
++			if (idx >= expo.nr_ws) {
++				break;
++			}
++			struct expo_tile_scene *ts = &eo->tiles[idx];
++			ts->ws = ws;
++			ts->ws_idx = idx;
++			index_to_cell(idx, &ts->col, &ts->row);
++
++			if (expo.wp_buf) {
++				ts->bg = lab_wlr_scene_buffer_create(
++					eo->tiles_tree, &expo.wp_buf->base);
++			} else {
++				ts->bg_fallback = lab_wlr_scene_rect_create(
++					eo->tiles_tree, 1, 1, fallback_bg);
++			}
++
++			float dim_color[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
++			ts->dim = lab_wlr_scene_rect_create(eo->chrome_tree, 1, 1, dim_color);
++
++			for (int i = 0; i < 4; i++) {
++				ts->border[i] = lab_wlr_scene_rect_create(
++					eo->chrome_tree, 1, 1, inactive_border);
++			}
++
++			struct lab_data_buffer *b_norm = create_badge_buffer(idx + 1, false);
++			if (b_norm) {
++				ts->badge = lab_wlr_scene_buffer_create(
++					eo->chrome_tree, &b_norm->base);
++				wlr_buffer_drop(&b_norm->base);
++				wlr_scene_node_set_enabled(&ts->badge->node, false);
++			}
++			struct lab_data_buffer *b_act = create_badge_buffer(idx + 1, true);
++			if (b_act) {
++				ts->badge_active = lab_wlr_scene_buffer_create(
++					eo->chrome_tree, &b_act->base);
++				wlr_buffer_drop(&b_act->base);
++				wlr_scene_node_set_enabled(&ts->badge_active->node, false);
++			}
++
++			eo->nr_tiles++;
++			idx++;
++		}
++
++		populate_expo_thumbs(eo);
++		wl_list_append(&expo.outputs, &eo->link);
++	}
++}
++
++static void
++layout_expo_output(struct expo_output *eo, double scale,
++		double origin_x, double origin_y, bool show_chrome)
++{
++	const int W = eo->usable.width;
++	const int H = eo->usable.height;
++	const struct wlr_box clip = eo->usable;
++	const double tile_w_f = (double)W * scale;
++	const double tile_h_f = (double)H * scale;
++	struct wlr_fbox wp_src = {0};
++	if (expo.wp_buf) {
++		wp_src = cover_source_box(expo.wp_buf->base.width,
++			expo.wp_buf->base.height, W, H);
++	}
++
++	struct wlr_box tile_boxes[EXPO_MAX_TILES];
++	struct wlr_box active_box = {0};
++	bool have_active = false;
++	struct workspace *highlight_ws = expo.hover_ws ? expo.hover_ws : expo.selected_ws;
++
++	for (int i = 0; i < eo->nr_tiles; i++) {
++		struct expo_tile_scene *ts = &eo->tiles[i];
++		double dx = (double)eo->usable.x + origin_x + (double)ts->col * tile_w_f;
++		double dy = (double)eo->usable.y + origin_y + (double)ts->row * tile_h_f;
++		int ix0 = (int)llround(dx);
++		int iy0 = (int)llround(dy);
++		int ix1 = (int)llround(dx + tile_w_f);
++		int iy1 = (int)llround(dy + tile_h_f);
++		struct wlr_box tbox = {
++			.x = ix0,
++			.y = iy0,
++			.width = ix1 - ix0,
++			.height = iy1 - iy0,
++		};
++		tile_boxes[i] = tbox;
++
++		if (ts->bg) {
++			clip_buffer_to_box(ts->bg, dx, dy, tile_w_f, tile_h_f,
++				&wp_src, &clip);
++		} else if (ts->bg_fallback) {
++			place_rect_clipped(ts->bg_fallback,
++				tbox.x, tbox.y, tbox.width, tbox.height, &clip);
++		}
++
++		bool is_active = (ts->ws == highlight_ws);
++		bool is_selected = (ts->ws == expo.selected_ws);
++		if (show_chrome) {
++			float dim_a = 0.0f;
++			if (!is_active && !is_selected) {
++				dim_a = (float)(0.26 * expo.progress);
++			} else if (!is_active && is_selected) {
++				dim_a = (float)(0.08 * expo.progress);
++			}
++			if (dim_a > 0.001f) {
++				float dim_col[4] = {
++					0.02f * dim_a, 0.03f * dim_a, 0.05f * dim_a, dim_a
++				};
++				wlr_scene_rect_set_color(ts->dim, dim_col);
++				place_rect_clipped(ts->dim,
++					tbox.x, tbox.y, tbox.width, tbox.height, &clip);
++			} else {
++				wlr_scene_node_set_enabled(&ts->dim->node, false);
++			}
++			place_border_rects(ts->border, &tbox, 1, &clip);
++
++			bool show_badge = (expo.progress > 0.35);
++			int bx = tbox.x + 10;
++			int by = tbox.y + 10;
++			bool badge_fits = show_badge && bx >= clip.x && by >= clip.y
++				&& bx + 26 <= clip.x + clip.width
++				&& by + 22 <= clip.y + clip.height;
++			if (ts->badge) {
++				wlr_scene_node_set_enabled(&ts->badge->node,
++					badge_fits && !is_active);
++				if (badge_fits && !is_active) {
++					wlr_scene_node_set_position(&ts->badge->node, bx, by);
++				}
++			}
++			if (ts->badge_active) {
++				wlr_scene_node_set_enabled(&ts->badge_active->node,
++					badge_fits && is_active);
++				if (badge_fits && is_active) {
++					wlr_scene_node_set_position(&ts->badge_active->node, bx, by);
++				}
++			}
++		} else {
++			wlr_scene_node_set_enabled(&ts->dim->node, false);
++			for (int k = 0; k < 4; k++) {
++				wlr_scene_node_set_enabled(&ts->border[k]->node, false);
++			}
++			if (ts->badge) {
++				wlr_scene_node_set_enabled(&ts->badge->node, false);
++			}
++			if (ts->badge_active) {
++				wlr_scene_node_set_enabled(&ts->badge_active->node, false);
++			}
++		}
++
++		if (is_active) {
++			active_box = tbox;
++			have_active = true;
++		}
++	}
++
++	/* Position & clip live window thumbnails */
++	struct expo_thumb *th;
++	wl_list_for_each(th, &eo->thumbs, link) {
++		if (expo.dragging && th == expo.drag_thumb) {
++			double gw = th->rel_w * scale * 0.85;
++			double gh = th->rel_h * scale * 0.85;
++			double gx = expo.cursor_x - gw * 0.5;
++			double gy = expo.cursor_y - gh * 0.5;
++			struct wlr_fbox tsrc = {
++				0, 0, th->buffer->width, th->buffer->height
++			};
++			if (th->sbuf->node.parent != eo->drag_tree) {
++				wlr_scene_node_reparent(&th->sbuf->node, eo->drag_tree);
++			}
++			wlr_scene_buffer_set_opacity(th->sbuf, 0.82f);
++			clip_buffer_to_box(th->sbuf, gx, gy, gw, gh, &tsrc, &clip);
++			for (int k = 0; k < 4; k++) {
++				wlr_scene_node_set_enabled(&th->border[k]->node, false);
++			}
++			continue;
++		}
++		if (th->sbuf->node.parent != eo->thumbs_tree) {
++			wlr_scene_node_reparent(&th->sbuf->node, eo->thumbs_tree);
++			wlr_scene_buffer_set_opacity(th->sbuf, 1.0f);
++		}
++
++		if (th->ws_idx < 0 || th->ws_idx >= eo->nr_tiles) {
++			wlr_scene_node_set_enabled(&th->sbuf->node, false);
++			for (int k = 0; k < 4; k++) {
++				wlr_scene_node_set_enabled(&th->border[k]->node, false);
++			}
++			continue;
++		}
++
++		struct wlr_box tile_clip;
++		if (!intersect_box(&tile_boxes[th->ws_idx], &clip, &tile_clip)) {
++			wlr_scene_node_set_enabled(&th->sbuf->node, false);
++			for (int k = 0; k < 4; k++) {
++				wlr_scene_node_set_enabled(&th->border[k]->node, false);
++			}
++			continue;
++		}
++
++		double vx = (double)eo->usable.x + origin_x
++			+ ((double)th->col * (double)W + th->rel_x) * scale;
++		double vy = (double)eo->usable.y + origin_y
++			+ ((double)th->row * (double)H + th->rel_y) * scale;
++		double vw = th->rel_w * scale;
++		double vh = th->rel_h * scale;
++		struct wlr_fbox tsrc = { 0, 0, th->buffer->width, th->buffer->height };
++		bool visible = clip_buffer_to_box(th->sbuf, vx, vy, vw, vh, &tsrc, &tile_clip);
++		if (visible && show_chrome && expo.progress > 0.15) {
++			struct wlr_box wbox = {
++				.x = (int)llround(vx),
++				.y = (int)llround(vy),
++				.width = (int)llround(vw),
++				.height = (int)llround(vh),
++			};
++			place_border_rects(th->border, &wbox, 1, &tile_clip);
++		} else {
++			for (int k = 0; k < 4; k++) {
++				wlr_scene_node_set_enabled(&th->border[k]->node, false);
++			}
++		}
++	}
++
++	if (show_chrome && have_active) {
++		int thick = expo.progress > 0.15 ? 2 : 1;
++		place_border_rects(eo->active_border, &active_box, thick, &clip);
++		for (int k = 0; k < 4; k++) {
++			wlr_scene_node_raise_to_top(&eo->active_border[k]->node);
++		}
++	} else {
++		for (int k = 0; k < 4; k++) {
++			wlr_scene_node_set_enabled(&eo->active_border[k]->node, false);
++		}
++	}
++}
++
++static void
++layout_all_outputs(void)
++{
++	double scale = 1.0;
++	bool show_chrome = (expo.phase != EXPO_PHASE_SLIDING);
++	double end_scale = 1.0 / (double)(expo.cols > expo.rows ? expo.cols : expo.rows);
++
++	struct expo_output *eo;
++	wl_list_for_each(eo, &expo.outputs, link) {
++		double ox = 0.0, oy = 0.0;
++		const double W = (double)eo->usable.width;
++		const double H = (double)eo->usable.height;
++
++		if (expo.phase == EXPO_PHASE_SLIDING) {
++			scale = 1.0;
++			double col = (double)expo.from_col
++				+ ((double)expo.to_col - (double)expo.from_col) * expo.progress;
++			double row = (double)expo.from_row
++				+ ((double)expo.to_row - (double)expo.from_row) * expo.progress;
++			ox = -col * W;
++			oy = -row * H;
++		} else {
++			/*
++			 * Anchored unified canvas:
++			 * progress = 0.0 -> focused workspace fills (usable.x, usable.y, W, H)
++			 * progress = 1.0 -> entire 2x2 canvas fills (usable.x, usable.y, W, H)
++			 * On WS1 (from_col=0, from_row=0): ox=0, oy=0 throughout!
++			 */
++			scale = 1.0 - (1.0 - end_scale) * expo.progress;
++			ox = -(double)expo.from_col * W * (1.0 - expo.progress);
++			oy = -(double)expo.from_row * H * (1.0 - expo.progress);
++		}
++		layout_expo_output(eo, scale, ox, oy, show_chrome);
++	}
++}
++
++static void
++stop_timer(void)
++{
++	if (expo.timer) {
++		wl_event_source_timer_update(expo.timer, 0);
++	}
++}
++
++static void
++cleanup_expo_and_restore(struct workspace *switch_to, bool is_grid)
++{
++	stop_timer();
++	bool was_modal = (server.input_mode == LAB_INPUT_STATE_EXPO);
++	struct workspace *orig = expo.orig_ws;
++
++	expo.phase = EXPO_PHASE_IDLE;
++	expo.progress = 0.0;
++	expo.dragging = false;
++	expo.drag_thumb = NULL;
++	expo.pressed_view = NULL;
++	expo.pressed_ws = NULL;
++	expo.hover_ws = NULL;
++	expo.target_ws = NULL;
++
++	destroy_expo_outputs();
++
++	if (is_grid) {
++		write_expo_state(false);
++	}
++
++	if (was_modal) {
++		seat_focus_override_end(&server.seat,
++			/*restore_focus*/ !switch_to || switch_to == orig);
++	}
++
++	if (switch_to && workspace_is_alive(switch_to)
++			&& switch_to != server.workspaces.current) {
++		workspaces_switch_to(switch_to, /*update_focus*/ true);
++	}
++
++	cursor_update_focus();
++}
++
++static int
++handle_expo_tick(void *data)
++{
++	if (expo.phase == EXPO_PHASE_IDLE || expo.phase == EXPO_PHASE_OPEN) {
++		return 0;
++	}
++	uint64_t elapsed = now_ms() - expo.anim_start_ms;
++	double raw_t = expo.anim_duration_ms > 0.0
++		? (double)elapsed / expo.anim_duration_ms : 1.0;
++	if (raw_t >= 1.0) {
++		raw_t = 1.0;
++	}
++	if (raw_t < 0.0) {
++		raw_t = 0.0;
++	}
++	/* Cubic ease-out */
++	double inv = 1.0 - raw_t;
++	double ease = 1.0 - inv * inv * inv;
++	expo.progress = expo.anim_from + (expo.anim_to - expo.anim_from) * ease;
++	layout_all_outputs();
++
++	if (raw_t >= 1.0) {
++		if (expo.phase == EXPO_PHASE_OPENING) {
++			expo.phase = EXPO_PHASE_OPEN;
++			expo.progress = 1.0;
++			layout_all_outputs();
++			return 0;
++		}
++		if (expo.phase == EXPO_PHASE_CLOSING) {
++			struct workspace *target = expo.target_ws;
++			cleanup_expo_and_restore(target, true);
++			return 0;
++		}
++		if (expo.phase == EXPO_PHASE_SLIDING) {
++			struct workspace *target = expo.target_ws;
++			cleanup_expo_and_restore(target, false);
++			return 0;
++		}
++	}
++
++	wl_event_source_timer_update(expo.timer, EXPO_TICK_MS);
++	return 0;
++}
++
++static void
++start_timer(void)
++{
++	if (!expo.timer) {
++		expo.timer = wl_event_loop_add_timer(
++			server.wl_event_loop, handle_expo_tick, NULL);
++	}
++	wl_event_source_timer_update(expo.timer, EXPO_TICK_MS);
++}
++
++static struct expo_output *
++output_at_point(double lx, double ly)
++{
++	struct expo_output *eo;
++	wl_list_for_each(eo, &expo.outputs, link) {
++		if (lx >= eo->usable.x && lx < eo->usable.x + eo->usable.width
++				&& ly >= eo->usable.y && ly < eo->usable.y + eo->usable.height) {
++			return eo;
++		}
++	}
++	return NULL;
++}
++
++static struct workspace *
++workspace_at_point(double lx, double ly, struct expo_output **out_eo)
++{
++	struct expo_output *eo = output_at_point(lx, ly);
++	if (out_eo) {
++		*out_eo = eo;
++	}
++	if (!eo || eo->usable.width <= 0 || eo->usable.height <= 0) {
++		return NULL;
++	}
++	int col = (int)((lx - eo->usable.x) * expo.cols / eo->usable.width);
++	int row = (int)((ly - eo->usable.y) * expo.rows / eo->usable.height);
++	if (col < 0) {
++		col = 0;
++	}
++	if (col >= expo.cols) {
++		col = expo.cols - 1;
++	}
++	if (row < 0) {
++		row = 0;
++	}
++	if (row >= expo.rows) {
++		row = expo.rows - 1;
++	}
++	int idx = row * expo.cols + col;
++	if (idx < 0 || idx >= expo.nr_ws) {
++		return NULL;
++	}
++	return workspace_from_index(idx);
++}
++
++static struct expo_thumb *
++thumb_at_point(struct expo_output *eo, double lx, double ly, struct workspace *ws)
++{
++	if (!eo || expo.progress <= 0.1 || eo->usable.width <= 0 || eo->usable.height <= 0) {
++		return NULL;
++	}
++	double end_scale = 1.0 / (double)(expo.cols > expo.rows ? expo.cols : expo.rows);
++	double scale = 1.0 - (1.0 - end_scale) * expo.progress;
++	double ox = -(double)expo.from_col * (double)eo->usable.width * (1.0 - expo.progress);
++	double oy = -(double)expo.from_row * (double)eo->usable.height * (1.0 - expo.progress);
++
++	/* Iterate top-to-bottom (reverse of thumbs list) */
++	struct expo_thumb *th;
++	wl_list_for_each_reverse(th, &eo->thumbs, link) {
++		if (th->ws != ws) {
++			continue;
++		}
++		double vx = (double)eo->usable.x + ox
++			+ ((double)th->col * (double)eo->usable.width + th->rel_x) * scale;
++		double vy = (double)eo->usable.y + oy
++			+ ((double)th->row * (double)eo->usable.height + th->rel_y) * scale;
++		double vw = th->rel_w * scale;
++		double vh = th->rel_h * scale;
++		if (lx >= vx && lx <= vx + vw && ly >= vy && ly <= vy + vh) {
++			return th;
++		}
++	}
++	return NULL;
++}
++
++bool
++expo_is_active(void)
++{
++	return expo.phase != EXPO_PHASE_IDLE;
++}
++
++bool
++expo_is_grid_open(void)
++{
++	return expo.phase == EXPO_PHASE_OPENING || expo.phase == EXPO_PHASE_OPEN;
++}
++
++bool
++expo_point_in_viewport(double lx, double ly)
++{
++	if (expo.phase == EXPO_PHASE_IDLE) {
++		return false;
++	}
++	return output_at_point(lx, ly) != NULL;
++}
++
++void
++expo_open(void)
++{
++	expo_ensure_init();
++	if (server.session_lock_manager && server.session_lock_manager->locked) {
++		return;
++	}
++	if (expo.phase == EXPO_PHASE_OPENING || expo.phase == EXPO_PHASE_OPEN) {
++		return;
++	}
++	if (expo.phase == EXPO_PHASE_CLOSING) {
++		/* Reverse smoothly back to open */
++		expo.phase = EXPO_PHASE_OPENING;
++		expo.anim_start_ms = now_ms();
++		expo.anim_duration_ms = EXPO_OPEN_DURATION_MS * (1.0 - expo.progress);
++		if (expo.anim_duration_ms < 60.0) {
++			expo.anim_duration_ms = 60.0;
++		}
++		expo.anim_from = expo.progress;
++		expo.anim_to = 1.0;
++		start_timer();
++		return;
++	}
++	if (expo.phase == EXPO_PHASE_SLIDING) {
++		cleanup_expo_and_restore(expo.target_ws, false);
++	}
++	if (server.input_mode == LAB_INPUT_STATE_MOVE
++			|| server.input_mode == LAB_INPUT_STATE_RESIZE) {
++		return;
++	}
++	if (server.input_mode == LAB_INPUT_STATE_CYCLE) {
++		cycle_finish(/*switch_focus*/ false);
++	} else if (server.input_mode == LAB_INPUT_STATE_MENU) {
++		menu_close_root();
++	}
++
++	compute_grid_dims();
++	if (expo.nr_ws < 2) {
++		return;
++	}
++
++	expo.orig_ws = server.workspaces.current;
++	expo.selected_ws = server.workspaces.current;
++	expo.hover_ws = server.workspaces.current;
++	expo.target_ws = server.workspaces.current;
++	int cur_idx = workspace_to_index(expo.orig_ws);
++	index_to_cell(cur_idx, &expo.from_col, &expo.from_row);
++	expo.to_col = expo.from_col;
++	expo.to_row = expo.from_row;
++
++	expo.dragging = false;
++	expo.drag_thumb = NULL;
++	expo.pressed_view = NULL;
++	expo.pressed_ws = NULL;
++
++	create_expo_outputs();
++	if (wl_list_empty(&expo.outputs)) {
++		return;
++	}
++
++	seat_focus_override_begin(&server.seat,
++		LAB_INPUT_STATE_EXPO, LAB_CURSOR_DEFAULT);
++	write_expo_state(true);
++
++	expo.phase = EXPO_PHASE_OPENING;
++	expo.progress = 0.0;
++	expo.anim_start_ms = now_ms();
++	expo.anim_duration_ms = EXPO_OPEN_DURATION_MS;
++	expo.anim_from = 0.0;
++	expo.anim_to = 1.0;
++	layout_all_outputs();
++	start_timer();
++}
++
++void
++expo_close(struct workspace *target)
++{
++	if (expo.phase == EXPO_PHASE_IDLE) {
++		return;
++	}
++	if (expo.phase == EXPO_PHASE_SLIDING) {
++		cleanup_expo_and_restore(expo.target_ws, false);
++		return;
++	}
++	if (!target || !workspace_is_alive(target)) {
++		target = expo.selected_ws ? expo.selected_ws : expo.orig_ws;
++	}
++	expo.target_ws = target;
++	expo.selected_ws = target;
++	expo.hover_ws = target;
++	expo.dragging = false;
++	expo.drag_thumb = NULL;
++	expo.pressed_view = NULL;
++	expo.pressed_ws = NULL;
++
++	/* Anchor close zoom directly onto the target workspace */
++	int idx = workspace_to_index(target);
++	index_to_cell(idx, &expo.from_col, &expo.from_row);
++
++	expo.phase = EXPO_PHASE_CLOSING;
++	expo.anim_start_ms = now_ms();
++	expo.anim_duration_ms = EXPO_CLOSE_DURATION_MS * (expo.progress > 0.1 ? expo.progress : 0.25);
++	expo.anim_from = expo.progress;
++	expo.anim_to = 0.0;
++	start_timer();
++}
++
++void
++expo_close_selected(void)
++{
++	expo_close(expo.selected_ws ? expo.selected_ws : expo.orig_ws);
++}
++
++void
++expo_toggle(void)
++{
++	if (expo.phase == EXPO_PHASE_OPENING || expo.phase == EXPO_PHASE_OPEN) {
++		expo_close(expo.selected_ws ? expo.selected_ws : expo.orig_ws);
++	} else {
++		expo_open();
++	}
++}
++
++void
++expo_switch_to(struct workspace *target)
++{
++	expo_ensure_init();
++	if (!target || !workspace_is_alive(target)) {
++		return;
++	}
++	if (expo.phase == EXPO_PHASE_OPEN || expo.phase == EXPO_PHASE_OPENING) {
++		expo.selected_ws = target;
++		expo.hover_ws = target;
++		layout_all_outputs();
++		return;
++	}
++	if (expo.phase == EXPO_PHASE_CLOSING) {
++		cleanup_expo_and_restore(target, true);
++		return;
++	}
++	if (expo.phase == EXPO_PHASE_SLIDING) {
++		cleanup_expo_and_restore(expo.target_ws, false);
++	}
++	if (target == server.workspaces.current) {
++		return;
++	}
++	if (server.session_lock_manager && server.session_lock_manager->locked) {
++		return;
++	}
++	if (server.input_mode != LAB_INPUT_STATE_PASSTHROUGH) {
++		workspaces_switch_to(target, /*update_focus*/ true);
++		return;
++	}
++
++	compute_grid_dims();
++	expo.orig_ws = server.workspaces.current;
++	expo.selected_ws = target;
++	expo.hover_ws = NULL;
++	expo.target_ws = target;
++	index_to_cell(workspace_to_index(expo.orig_ws), &expo.from_col, &expo.from_row);
++	index_to_cell(workspace_to_index(target), &expo.to_col, &expo.to_row);
++
++	create_expo_outputs();
++	if (wl_list_empty(&expo.outputs)) {
++		workspaces_switch_to(target, /*update_focus*/ true);
++		return;
++	}
++
++	seat_focus_override_begin(&server.seat,
++		LAB_INPUT_STATE_EXPO, LAB_CURSOR_DEFAULT);
++	expo.phase = EXPO_PHASE_SLIDING;
++	expo.progress = 0.0;
++	expo.anim_start_ms = now_ms();
++	expo.anim_duration_ms = EXPO_SLIDE_DURATION_MS;
++	expo.anim_from = 0.0;
++	expo.anim_to = 1.0;
++	layout_all_outputs();
++	start_timer();
++}
++
++void
++expo_finish_immediate(void)
++{
++	expo_ensure_init();
++	if (expo.phase != EXPO_PHASE_IDLE) {
++		bool is_grid = (expo.phase != EXPO_PHASE_SLIDING);
++		cleanup_expo_and_restore(
++			expo.phase == EXPO_PHASE_SLIDING ? expo.target_ws : NULL,
++			is_grid);
++	}
++	if (expo.timer) {
++		wl_event_source_remove(expo.timer);
++		expo.timer = NULL;
++	}
++	if (expo.wp_buf) {
++		wlr_buffer_drop(&expo.wp_buf->base);
++		expo.wp_buf = NULL;
++		expo.wp_mtime = 0;
++		expo.wp_path[0] = '\0';
++	}
++}
++
++static void
++move_selection_dir(int dcol, int drow)
++{
++	struct workspace *cur = expo.selected_ws ? expo.selected_ws : expo.orig_ws;
++	if (!cur) {
++		return;
++	}
++	int c, r;
++	index_to_cell(workspace_to_index(cur), &c, &r);
++	int nc = c + dcol;
++	int nr = r + drow;
++	if (nc < 0 || nc >= expo.cols || nr < 0 || nr >= expo.rows) {
++		return;
++	}
++	int nidx = nr * expo.cols + nc;
++	struct workspace *next = workspace_from_index(nidx);
++	if (next) {
++		expo.selected_ws = next;
++		expo.hover_ws = next;
++		layout_all_outputs();
++	}
++}
++
++bool
++expo_handle_key(xkb_keysym_t sym, uint32_t mods)
++{
++	if (expo.phase == EXPO_PHASE_IDLE) {
++		return false;
++	}
++	if (expo.phase == EXPO_PHASE_SLIDING) {
++		return true;
++	}
++
++	switch (sym) {
++	case XKB_KEY_Escape:
++		expo_close(expo.orig_ws);
++		return true;
++	case XKB_KEY_Return:
++	case XKB_KEY_KP_Enter:
++	case XKB_KEY_space:
++		expo_close_selected();
++		return true;
++	case XKB_KEY_Left:
++		move_selection_dir(-1, 0);
++		return true;
++	case XKB_KEY_Right:
++		move_selection_dir(1, 0);
++		return true;
++	case XKB_KEY_Up:
++		move_selection_dir(0, -1);
++		return true;
++	case XKB_KEY_Down:
++		move_selection_dir(0, 1);
++		return true;
++	case XKB_KEY_1:
++	case XKB_KEY_2:
++	case XKB_KEY_3:
++	case XKB_KEY_4: {
++		int idx = (int)(sym - XKB_KEY_1);
++		struct workspace *ws = workspace_from_index(idx);
++		if (ws) {
++			expo_close(ws);
++		}
++		return true;
++	}
++	case XKB_KEY_s:
++	case XKB_KEY_S:
++		if (mods & WLR_MODIFIER_LOGO) {
++			expo_close_selected();
++			return true;
++		}
++		break;
++	default:
++		break;
++	}
++	return true;
++}
++
++void
++expo_handle_motion(double lx, double ly)
++{
++	if (expo.phase != EXPO_PHASE_OPEN && expo.phase != EXPO_PHASE_OPENING) {
++		return;
++	}
++	expo.cursor_x = lx;
++	expo.cursor_y = ly;
++
++	if (expo.pressed_view && !expo.dragging
++			&& hypot(lx - expo.press_x, ly - expo.press_y) >= EXPO_DRAG_THRESHOLD) {
++		expo.dragging = true;
++	}
++
++	struct workspace *ws = workspace_at_point(lx, ly, NULL);
++	if (ws != expo.hover_ws || expo.dragging) {
++		expo.hover_ws = ws;
++		if (ws) {
++			expo.selected_ws = ws;
++		}
++		layout_all_outputs();
++	}
++}
++
++void
++expo_handle_button_press(uint32_t button, double lx, double ly)
++{
++	if (expo.phase != EXPO_PHASE_OPEN && expo.phase != EXPO_PHASE_OPENING) {
++		return;
++	}
++	expo.cursor_x = lx;
++	expo.cursor_y = ly;
++	expo.press_x = lx;
++	expo.press_y = ly;
++	expo.dragging = false;
++	expo.drag_thumb = NULL;
++	expo.pressed_view = NULL;
++	expo.pressed_ws = NULL;
++
++	if (button == BTN_RIGHT) {
++		return;
++	}
++	if (button != BTN_LEFT) {
++		return;
++	}
++
++	struct expo_output *eo = NULL;
++	struct workspace *ws = workspace_at_point(lx, ly, &eo);
++	if (!ws) {
++		return;
++	}
++	expo.pressed_ws = ws;
++	expo.selected_ws = ws;
++	expo.hover_ws = ws;
++
++	struct expo_thumb *th = thumb_at_point(eo, lx, ly, ws);
++	if (th && view_is_alive(th->view) && !th->view->visible_on_all_workspaces) {
++		expo.pressed_view = th->view;
++		expo.drag_thumb = th;
++	}
++}
++
++void
++expo_handle_button_release(uint32_t button, double lx, double ly)
++{
++	if (expo.phase != EXPO_PHASE_OPEN && expo.phase != EXPO_PHASE_OPENING) {
++		return;
++	}
++	if (button == BTN_RIGHT) {
++		expo_close(expo.orig_ws);
++		return;
++	}
++	if (button != BTN_LEFT) {
++		return;
++	}
++
++	struct workspace *drop_ws = workspace_at_point(lx, ly, NULL);
++	if (expo.dragging && expo.pressed_view && view_is_alive(expo.pressed_view)) {
++		if (drop_ws && drop_ws != expo.pressed_view->workspace) {
++			view_move_to_workspace(expo.pressed_view, drop_ws);
++			struct expo_output *eo;
++			wl_list_for_each(eo, &expo.outputs, link) {
++				populate_expo_thumbs(eo);
++			}
++			expo.selected_ws = drop_ws;
++			expo.hover_ws = drop_ws;
++		}
++		expo.dragging = false;
++		expo.drag_thumb = NULL;
++		expo.pressed_view = NULL;
++		expo.pressed_ws = NULL;
++		layout_all_outputs();
++		return;
++	}
++
++	expo.dragging = false;
++	expo.drag_thumb = NULL;
++	expo.pressed_view = NULL;
++	struct workspace *target = drop_ws ? drop_ws : expo.pressed_ws;
++	expo.pressed_ws = NULL;
++	if (target) {
++		expo_close(target);
++	}
++}
++
++void
++expo_handle_swipe_direction(double dx, double dy)
++{
++	if (server.session_lock_manager && server.session_lock_manager->locked) {
++		return;
++	}
++	if (fabs(dy) >= fabs(dx)) {
++		if (dy < 0.0) {
++			/* 3-finger swipe UP: open 2x2 workspace grid */
++			if (!expo_is_grid_open()) {
++				expo_open();
++			}
++		} else {
++			/* 3-finger swipe DOWN: close Expo if open, else move down in 2x2 grid */
++			if (expo_is_grid_open()) {
++				expo_close_selected();
++			} else {
++				struct workspace *target = workspaces_find(
++					server.workspaces.current, "down", /*wrap*/ false);
++				if (target) {
++					expo_switch_to(target);
++				}
++			}
++		}
++		return;
++	}
++
++	/* Horizontal 3-finger swipe */
++	if (dx < 0.0) {
++		/* Fingers left -> move to right workspace (natural canvas pan) */
++		if (expo_is_grid_open()) {
++			move_selection_dir(1, 0);
++		} else {
++			struct workspace *target = workspaces_find(
++				server.workspaces.current, "right", /*wrap*/ false);
++			if (target) {
++				expo_switch_to(target);
++			}
++		}
++	} else {
++		/* Fingers right -> move to left workspace */
++		if (expo_is_grid_open()) {
++			move_selection_dir(-1, 0);
++		} else {
++			struct workspace *target = workspaces_find(
++				server.workspaces.current, "left", /*wrap*/ false);
++			if (target) {
++				expo_switch_to(target);
++			}
++		}
++	}
++}
 diff --git a/src/input/cursor.c b/src/input/cursor.c
-index 34fb4c5..69bd833 100644
+index 34fb4c5..67bf11a 100644
 --- a/src/input/cursor.c
 +++ b/src/input/cursor.c
 @@ -2,6 +2,7 @@
@@ -202,7 +1988,15 @@ index 34fb4c5..69bd833 100644
  #include <time.h>
  #include <wlr/config.h>
  #include <wlr/types/wlr_cursor.h>
-@@ -276,6 +277,75 @@ handle_request_set_primary_selection(struct wl_listener *listener, void *data)
+@@ -22,6 +23,7 @@
+ #include "config/mousebind.h"
+ #include "config/rcxml.h"
+ #include "cycle.h"
++#include "expo.h"
+ #include "dnd.h"
+ #include "idle.h"
+ #include "input/gestures.h"
+@@ -276,6 +278,75 @@ handle_request_set_primary_selection(struct wl_listener *listener, void *data)
  		event->serial);
  }
  
@@ -278,7 +2072,7 @@ index 34fb4c5..69bd833 100644
  static void
  process_cursor_move(uint32_t time)
  {
-@@ -311,8 +381,7 @@ process_cursor_move(uint32_t time)
+@@ -311,8 +382,7 @@ process_cursor_move(uint32_t time)
  	/* Then apply window & edge resistance */
  	resistance_move_apply(view, &x, &y);
  
@@ -288,8 +2082,145 @@ index 34fb4c5..69bd833 100644
  }
  
  static void
+@@ -641,6 +711,12 @@ cursor_process_motion(uint32_t time, double *sx, double *sy)
+ 	} else if (server.input_mode == LAB_INPUT_STATE_RESIZE) {
+ 		process_cursor_resize(time);
+ 		return false;
++	} else if (server.input_mode == LAB_INPUT_STATE_EXPO) {
++		expo_handle_motion(server.seat.cursor->x, server.seat.cursor->y);
++		if (expo_point_in_viewport(server.seat.cursor->x, server.seat.cursor->y)) {
++			cursor_set(&server.seat, LAB_CURSOR_DEFAULT);
++			return false;
++		}
+ 	}
+ 
+ 	/* Otherwise, find view under the pointer and send the event along */
+@@ -1042,7 +1118,8 @@ handle_motion_absolute(struct wl_listener *listener, void *data)
+ static void
+ process_release_mousebinding(struct cursor_context *ctx, uint32_t button)
+ {
+-	if (server.input_mode == LAB_INPUT_STATE_CYCLE) {
++	if (server.input_mode == LAB_INPUT_STATE_CYCLE
++			|| server.input_mode == LAB_INPUT_STATE_EXPO) {
+ 		return;
+ 	}
+ 
+@@ -1112,7 +1189,8 @@ static bool
+ process_press_mousebinding(struct cursor_context *ctx,
+ 		uint32_t button)
+ {
+-	if (server.input_mode == LAB_INPUT_STATE_CYCLE) {
++	if (server.input_mode == LAB_INPUT_STATE_CYCLE
++			|| server.input_mode == LAB_INPUT_STATE_EXPO) {
+ 		return false;
+ 	}
+ 
+@@ -1209,6 +1287,15 @@ cursor_process_button_press(struct seat *seat, uint32_t button, uint32_t time_ms
+ 		lab_set_add(&seat->bound_buttons, button);
+ 		return false;
+ 	}
++	if (server.input_mode == LAB_INPUT_STATE_EXPO) {
++		if (ctx.type == LAB_NODE_LAYER_SURFACE
++				&& !expo_point_in_viewport(seat->cursor->x, seat->cursor->y)) {
++			return true;
++		}
++		expo_handle_button_press(button, seat->cursor->x, seat->cursor->y);
++		lab_set_add(&seat->bound_buttons, button);
++		return false;
++	}
+ 
+ 	/*
+ 	 * On press, set focus to a non-view surface that wants it.
+@@ -1286,6 +1373,12 @@ cursor_process_button_release(struct seat *seat, uint32_t button,
+ 		}
+ 		return notify;
+ 	}
++	if (server.input_mode == LAB_INPUT_STATE_EXPO) {
++		if (!notify) {
++			expo_handle_button_release(button, seat->cursor->x, seat->cursor->y);
++		}
++		return notify;
++	}
+ 
+ 	if (server.input_mode != LAB_INPUT_STATE_PASSTHROUGH) {
+ 		return notify;
+diff --git a/src/input/gestures.c b/src/input/gestures.c
+index 6b488ed..52cd496 100644
+--- a/src/input/gestures.c
++++ b/src/input/gestures.c
+@@ -1,11 +1,21 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include "input/gestures.h"
++#include <math.h>
+ #include <wlr/types/wlr_cursor.h>
+ #include <wlr/types/wlr_pointer_gestures_v1.h>
+ #include "common/macros.h"
++#include "expo.h"
+ #include "labwc.h"
+ #include "idle.h"
+ 
++static struct {
++	bool active;
++	bool triggered;
++	uint32_t fingers;
++	double dx;
++	double dy;
++} eon_swipe;
++
+ static void
+ handle_pinch_begin(struct wl_listener *listener, void *data)
+ {
+@@ -55,6 +65,15 @@ handle_swipe_begin(struct wl_listener *listener, void *data)
+ 	idle_manager_notify_activity(seat->wlr_seat);
+ 	cursor_set_visible(seat, /* visible */ true);
+ 
++	if (event->fingers == 3) {
++		eon_swipe.active = true;
++		eon_swipe.triggered = false;
++		eon_swipe.fingers = 3;
++		eon_swipe.dx = 0.0;
++		eon_swipe.dy = 0.0;
++		return;
++	}
++	eon_swipe.active = false;
+ 	wlr_pointer_gestures_v1_send_swipe_begin(seat->pointer_gestures,
+ 		seat->wlr_seat, event->time_msec, event->fingers);
+ }
+@@ -68,6 +87,15 @@ handle_swipe_update(struct wl_listener *listener, void *data)
+ 	idle_manager_notify_activity(seat->wlr_seat);
+ 	cursor_set_visible(seat, /* visible */ true);
+ 
++	if (eon_swipe.active && eon_swipe.fingers == 3) {
++		eon_swipe.dx += event->dx;
++		eon_swipe.dy += event->dy;
++		if (!eon_swipe.triggered && hypot(eon_swipe.dx, eon_swipe.dy) >= 52.0) {
++			eon_swipe.triggered = true;
++			expo_handle_swipe_direction(eon_swipe.dx, eon_swipe.dy);
++		}
++		return;
++	}
+ 	wlr_pointer_gestures_v1_send_swipe_update(seat->pointer_gestures,
+ 		seat->wlr_seat, event->time_msec, event->dx, event->dy);
+ }
+@@ -81,6 +109,16 @@ handle_swipe_end(struct wl_listener *listener, void *data)
+ 	idle_manager_notify_activity(seat->wlr_seat);
+ 	cursor_set_visible(seat, /* visible */ true);
+ 
++	if (eon_swipe.active) {
++		if (!event->cancelled && !eon_swipe.triggered
++				&& hypot(eon_swipe.dx, eon_swipe.dy) >= 24.0) {
++			expo_handle_swipe_direction(eon_swipe.dx, eon_swipe.dy);
++		}
++		eon_swipe.active = false;
++		eon_swipe.triggered = false;
++		eon_swipe.fingers = 0;
++		return;
++	}
+ 	wlr_pointer_gestures_v1_send_swipe_end(seat->pointer_gestures,
+ 		seat->wlr_seat, event->time_msec, event->cancelled);
+ }
 diff --git a/src/input/keyboard.c b/src/input/keyboard.c
-index ad0bdfe..03e02f2 100644
+index ad0bdfe..34f3c89 100644
 --- a/src/input/keyboard.c
 +++ b/src/input/keyboard.c
 @@ -2,7 +2,14 @@
@@ -307,7 +2238,15 @@ index ad0bdfe..03e02f2 100644
  #include <wlr/config.h>
  #include <wlr/interfaces/wlr_keyboard.h>
  #include <wlr/types/wlr_keyboard_group.h>
-@@ -139,6 +146,138 @@ broadcast_modifiers_to_unfocused_clients(struct wlr_seat *wlr_seat,
+@@ -12,6 +19,7 @@
+ #include "config/keybind.h"
+ #include "config/rcxml.h"
+ #include "cycle.h"
++#include "expo.h"
+ #include "idle.h"
+ #include "input/ime.h"
+ #include "input/key-state.h"
+@@ -139,6 +147,138 @@ broadcast_modifiers_to_unfocused_clients(struct wlr_seat *wlr_seat,
  	}
  }
  
@@ -446,7 +2385,7 @@ index ad0bdfe..03e02f2 100644
  static void
  handle_modifiers(struct wl_listener *listener, void *data)
  {
-@@ -147,6 +286,7 @@ handle_modifiers(struct wl_listener *listener, void *data)
+@@ -147,6 +287,7 @@ handle_modifiers(struct wl_listener *listener, void *data)
  	struct wlr_keyboard *wlr_keyboard = keyboard->wlr_keyboard;
  
  	key_state_indicator_update(seat);
@@ -454,7 +2393,24 @@ index ad0bdfe..03e02f2 100644
  
  	if (server.input_mode == LAB_INPUT_STATE_MOVE) {
  		/* Any change to the modifier state re-enable region snap */
-@@ -795,6 +935,7 @@ set_layout(struct wlr_keyboard *kb)
+@@ -549,6 +690,16 @@ handle_compositor_keybindings(struct keyboard *keyboard,
+ 				key_state_store_pressed_key_as_bound(event->keycode);
+ 				return LAB_KEY_HANDLED_TRUE;
+ 			}
++		} else if (server.input_mode == LAB_INPUT_STATE_EXPO) {
++			if (!keyinfo.is_modifier) {
++				uint32_t mods = keyboard_get_all_modifiers(&server.seat);
++				for (int i = 0; i < keyinfo.translated.nr_syms; i++) {
++					if (expo_handle_key(keyinfo.translated.syms[i], mods)) {
++						key_state_store_pressed_key_as_bound(event->keycode);
++						return LAB_KEY_HANDLED_TRUE;
++					}
++				}
++			}
+ 		}
+ 	}
+ 
+@@ -795,6 +946,7 @@ set_layout(struct wlr_keyboard *kb)
  			wlr_keyboard_set_keymap(kb, keymap);
  			reset_window_keyboard_layout_groups();
  		}
@@ -462,18 +2418,88 @@ index ad0bdfe..03e02f2 100644
  		xkb_keymap_unref(keymap);
  	} else {
  		wlr_log(WLR_ERROR, "failed to create xkb keymap for layout '%s'",
+diff --git a/src/meson.build b/src/meson.build
+index 05163cf..36e5b26 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -5,6 +5,7 @@ labwc_sources = files(
+   'desktop.c',
+   'dnd.c',
+   'edges.c',
++  'expo.c',
+   'idle.c',
+   'interactive.c',
+   'layers.c',
 diff --git a/src/server.c b/src/server.c
-index 792cbaa..569c340 100644
+index 792cbaa..622afcb 100644
 --- a/src/server.c
 +++ b/src/server.c
-@@ -113,6 +113,7 @@ reload_config_and_theme(void)
+@@ -60,6 +60,7 @@
+ #include "config/session.h"
+ #include "decorations.h"
+ #include "desktop-entry.h"
++#include "expo.h"
+ #include "idle.h"
+ #include "input/keyboard.h"
+ #include "labwc.h"
+@@ -113,8 +114,10 @@ reload_config_and_theme(void)
  	wl_list_for_each(view, &server.views, link) {
  		view_reload_ssd(view);
  	}
 +	view_reload_ambience_blur();
  
  	cycle_finish(/*switch_focus*/ false);
++	expo_finish_immediate();
  	menu_reconfigure();
+ 	seat_reconfigure();
+ 	regions_reconfigure();
+@@ -135,6 +138,13 @@ handle_sighup(int signal, void *data)
+ 	return 0;
+ }
+ 
++static int
++handle_sigusr2(int signal, void *data)
++{
++	expo_toggle();
++	return 0;
++}
++
+ static int
+ handle_sigterm(int signal, void *data)
+ {
+@@ -496,6 +506,8 @@ server_init(void)
+ 	/* Catch signals */
+ 	server.sighup_source = wl_event_loop_add_signal(
+ 		server.wl_event_loop, SIGHUP, handle_sighup, NULL);
++	server.sigusr2_source = wl_event_loop_add_signal(
++		server.wl_event_loop, SIGUSR2, handle_sigusr2, NULL);
+ 	server.sigint_source = wl_event_loop_add_signal(
+ 		server.wl_event_loop, SIGINT, handle_sigterm, server.wl_display);
+ 	server.sigterm_source = wl_event_loop_add_signal(
+@@ -689,6 +701,7 @@ server_init(void)
+ 	// but xwayland could not be successfully started.
+ 	server.unmanaged_tree = lab_wlr_scene_tree_create(&server.scene->tree);
+ #endif
++	server.expo_tree = lab_wlr_scene_tree_create(&server.scene->tree);
+ 	server.menu_tree = lab_wlr_scene_tree_create(&server.scene->tree);
+ 	server.cycle_preview_tree = lab_wlr_scene_tree_create(&server.scene->tree);
+ 
+@@ -894,6 +907,7 @@ server_finish(void)
+ 	desktop_entry_finish();
+ #endif
+ 	wl_event_source_remove(server.sighup_source);
++	wl_event_source_remove(server.sigusr2_source);
+ 	wl_event_source_remove(server.sigint_source);
+ 	wl_event_source_remove(server.sigterm_source);
+ 	wl_event_source_remove(server.sigchld_source);
+@@ -901,6 +915,7 @@ server_finish(void)
+ 	wl_display_destroy_clients(server.wl_display);
+ 
+ 	nag_finish();
++	expo_finish_immediate();
+ 	seat_finish();
+ 	output_finish();
+ 	xdg_shell_finish();
 diff --git a/src/ssd/ssd-border.c b/src/ssd/ssd-border.c
 index c2c99f8..0022dc5 100644
 --- a/src/ssd/ssd-border.c
@@ -2306,6 +4332,97 @@ index f24a9b9..caea7d8 100644
  
  	/*
  	 * Destroy the view's scene tree. View methods assume this is non-NULL,
+diff --git a/src/workspaces.c b/src/workspaces.c
+index 42f2c2e..9e5dc2a 100644
+--- a/src/workspaces.c
++++ b/src/workspaces.c
+@@ -538,6 +538,59 @@ workspaces_osd_hide(struct seat *seat)
+ 	cursor_update_focus();
+ }
+ 
++static int
++get_workspace_index(struct workspace *target, struct wl_list *workspaces)
++{
++	int idx = 0;
++	struct workspace *ws;
++	wl_list_for_each(ws, workspaces, link) {
++		if (ws == target) {
++			return idx;
++		}
++		idx++;
++	}
++	return -1;
++}
++
++static struct workspace *
++get_workspace_at(int target_idx, struct wl_list *workspaces)
++{
++	int idx = 0;
++	struct workspace *ws;
++	wl_list_for_each(ws, workspaces, link) {
++		if (idx == target_idx) {
++			return ws;
++		}
++		idx++;
++	}
++	return NULL;
++}
++
++static struct workspace *
++get_grid_neighbor(struct workspace *anchor, struct wl_list *workspaces,
++		int dcol, int drow, bool wrap)
++{
++	int count = wl_list_length(workspaces);
++	if (count != 4) {
++		return NULL;
++	}
++	int idx = get_workspace_index(anchor, workspaces);
++	if (idx < 0) {
++		return NULL;
++	}
++	int col = idx % 2;
++	int row = idx / 2;
++	int nc = col + dcol;
++	int nr = row + drow;
++	if (wrap) {
++		nc = (nc + 2) % 2;
++		nr = (nr + 2) % 2;
++	} else if (nc < 0 || nc >= 2 || nr < 0 || nr >= 2) {
++		return NULL;
++	}
++	return get_workspace_at(nr * 2 + nc, workspaces);
++}
++
+ struct workspace *
+ workspaces_find(struct workspace *anchor, const char *name, bool wrap)
+ {
+@@ -546,15 +599,26 @@ workspaces_find(struct workspace *anchor, const char *name, bool wrap)
+ 		return NULL;
+ 	}
+ 	struct wl_list *workspaces = &server.workspaces.all;
++	int count = wl_list_length(workspaces);
+ 
+ 	if (!strcasecmp(name, "current")) {
+ 		return anchor;
+ 	} else if (!strcasecmp(name, "last")) {
+ 		return server.workspaces.last;
+ 	} else if (!strcasecmp(name, "left")) {
++		if (count == 4) {
++			return get_grid_neighbor(anchor, workspaces, -1, 0, wrap);
++		}
+ 		return get_prev(anchor, workspaces, wrap);
+ 	} else if (!strcasecmp(name, "right")) {
++		if (count == 4) {
++			return get_grid_neighbor(anchor, workspaces, 1, 0, wrap);
++		}
+ 		return get_next(anchor, workspaces, wrap);
++	} else if (!strcasecmp(name, "up")) {
++		return get_grid_neighbor(anchor, workspaces, 0, -1, wrap);
++	} else if (!strcasecmp(name, "down")) {
++		return get_grid_neighbor(anchor, workspaces, 0, 1, wrap);
+ 	} else if (!strcasecmp(name, "left-occupied")) {
+ 		return get_prev_occupied(anchor, workspaces, wrap);
+ 	} else if (!strcasecmp(name, "right-occupied")) {
 diff --git a/src/xdg.c b/src/xdg.c
 index 5bae075..70407f7 100644
 --- a/src/xdg.c

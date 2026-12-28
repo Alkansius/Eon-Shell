@@ -130,6 +130,69 @@ fn persist_wallpaper_hint(path: &Path) {
     let _ = fs::write(dest, format!("{}\n", path.display()));
 }
 
+/// Save an unblurred downsampled wallpaper copy at `$XDG_RUNTIME_DIR/eon-wallpaper-thumb.png`
+/// so `eon-frame` can render crisp live workspace tiles inside the Unity 2x2 Expo canvas.
+fn save_wallpaper_thumb(raw: &[u8], sw: usize, sh: usize, runtime: &str) {
+    let src_stride = sw * 4;
+    let max_w: usize = 1280;
+    let (tw, th) = if sw > max_w {
+        let h = ((sh as f64) * (max_w as f64) / (sw as f64)).round().max(1.0) as usize;
+        (max_w, h)
+    } else {
+        (sw, sh)
+    };
+    let stride = tw * 4;
+    let mut out = vec![0u8; stride * th];
+    if tw == sw && th == sh {
+        out.copy_from_slice(raw);
+        for px in out.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    } else {
+        for y in 0..th {
+            let y0 = y * sh / th;
+            let y1 = ((y + 1) * sh / th).max(y0 + 1).min(sh);
+            let out_row = y * stride;
+            for x in 0..tw {
+                let x0 = x * sw / tw;
+                let x1 = ((x + 1) * sw / tw).max(x0 + 1).min(sw);
+                let mut b = 0u32;
+                let mut g = 0u32;
+                let mut r = 0u32;
+                let mut cnt = 0u32;
+                for sy in y0..y1 {
+                    let row = sy * src_stride;
+                    for sx in x0..x1 {
+                        let idx = row + sx * 4;
+                        b += raw[idx] as u32;
+                        g += raw[idx + 1] as u32;
+                        r += raw[idx + 2] as u32;
+                        cnt += 1;
+                    }
+                }
+                let oidx = out_row + x * 4;
+                out[oidx] = (b / cnt) as u8;
+                out[oidx + 1] = (g / cnt) as u8;
+                out[oidx + 2] = (r / cnt) as u8;
+                out[oidx + 3] = 255;
+            }
+        }
+    }
+    let bytes = glib::Bytes::from_owned(out);
+    let out_tex = gtk4::gdk::MemoryTexture::new(
+        tw as i32,
+        th as i32,
+        gtk4::gdk::MemoryFormat::B8g8r8a8Premultiplied,
+        &bytes,
+        stride,
+    );
+    let tmp_path = Path::new(runtime).join("eon-wallpaper-thumb.png.tmp");
+    let dst_path = Path::new(runtime).join("eon-wallpaper-thumb.png");
+    if out_tex.save_to_png(&tmp_path).is_ok() {
+        let _ = fs::rename(&tmp_path, &dst_path);
+    }
+}
+
 /// Generate a Sailfish OS Ambience-inspired deeply Gaussian-blurred, color-harmonized
 /// wallpaper texture at `$XDG_RUNTIME_DIR/eon-ambience-blur.png` so `eon-frame` can render
 /// zero-overhead, pixel-aligned frosted glass behind every window at full frame rate.
@@ -150,6 +213,9 @@ fn generate_ambience_blur(path: &Path) {
     let src_stride = sw * 4;
     let mut raw = vec![0u8; src_stride * sh];
     tex.download(&mut raw, src_stride);
+
+    // Export unblurred wallpaper thumbnail for the 2x2 Expo workspace canvas
+    save_wallpaper_thumb(&raw, sw, sh, &runtime);
 
     // Downsample to <= 640px wide while keeping exact aspect ratio
     let max_w: usize = 640;

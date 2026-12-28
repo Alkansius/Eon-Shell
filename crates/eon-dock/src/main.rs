@@ -45,6 +45,35 @@ struct AmbienceCache {
     pixbuf: Option<Pixbuf>,
 }
 
+fn toggle_expo_signal() {
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let pid_str = name.to_string_lossy();
+            if !pid_str.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm"))
+                && comm.trim() == "eon-frame"
+            {
+                let _ = std::process::Command::new("kill")
+                    .args(["-USR2", &pid_str])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                return;
+            }
+        }
+    }
+    let _ = std::process::Command::new("pkill")
+        .args(["-USR2", "-x", "eon-frame"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 fn ambience_blur_path() -> Option<PathBuf> {
     let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
     let p = PathBuf::from(runtime).join("eon-ambience-blur.png");
@@ -1163,12 +1192,21 @@ fn build_ui(app: &adw::Application) {
     }
     let launcher = Button::builder()
         .child(&launcher_bars)
-        .tooltip_text("Applications")
+        .tooltip_text("Applications (Right-click: Workspaces)")
         .halign(Align::Center)
         .valign(Align::Center)
         .build();
     launcher.add_css_class("eon-launcher-btn");
     launcher.connect_clicked(|_| ipc::send(ipc::SOCK_DRAWER, "toggle"));
+    let launcher_rclick = GestureClick::new();
+    launcher_rclick.set_button(3);
+    launcher_rclick.connect_pressed(|gesture, _, _, _| {
+        gesture.set_state(EventSequenceState::Claimed);
+        ipc::send(ipc::SOCK_DRAWER, "close");
+        ipc::send(ipc::SOCK_CONTROL, "close");
+        toggle_expo_signal();
+    });
+    launcher.add_controller(launcher_rclick);
     launcher_wrap.append(&launcher);
     root.append(&launcher_wrap);
 
