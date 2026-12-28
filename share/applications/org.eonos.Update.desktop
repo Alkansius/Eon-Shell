@@ -12,3 +12,4 @@ Terminal=false
 Categories=System;Settings;
 Keywords=update;upgrade;ota;apk;flatpak;github;оновлення;система;
 StartupNotify=true
+NoDisplay=true

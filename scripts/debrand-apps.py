@@ -36,6 +36,7 @@ HIDDEN_APPS = (
     "hplip.desktop",
     "hp-uiscan.desktop",
     "system-config-printer.desktop",
+    "org.eonos.Update.desktop",
 )
 
 

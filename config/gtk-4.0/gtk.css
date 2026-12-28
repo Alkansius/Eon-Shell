@@ -40,52 +40,6 @@
 @define-color card_bg_color rgba(255, 255, 255, 0.05);
 @define-color popover_bg_color #182029;
 
-/* EON Frame provides crisp 8px rounded corners, borders, shadows & corner buttons */
-window.csd,
-window.csd > decoration,
-window.csd.tiled,
-window.csd.tiled > decoration {
-    border-radius: 8px;
-    box-shadow: none;
-    outline: none;
-}
-
-window.csd.maximized,
-window.csd.fullscreen {
-    border-radius: 0;
-    box-shadow: none;
-    outline: none;
-}
-
-/* Remove redundant GNOME CSD window buttons on top-level windows only —
- * EON Frame owns top-level close/minimize controls, while in-window AdwDialog
- * sheets keep their native close button visible and clickable. */
-window.csd headerbar windowcontrols,
-window.csd headerbar windowcontrols > button {
-    min-width: 0;
-    min-height: 0;
-    margin: 0;
-    padding: 0;
-    border: none;
-    background: transparent;
-    color: transparent;
-    box-shadow: none;
-    opacity: 0;
-}
-
-sheet windowcontrols,
-sheet windowcontrols > button,
-dialog headerbar windowcontrols,
-dialog headerbar windowcontrols > button,
-window.dialog headerbar windowcontrols,
-window.dialog headerbar windowcontrols > button {
-    min-width: 24px;
-    min-height: 24px;
-    padding: 2px;
-    color: var(--headerbar-fg-color);
-    opacity: 1;
-}
-
 headerbar {
     box-shadow: none;
     border-top: none;
@@ -156,4 +110,5 @@ scrollbar > range > trough > slider:hover {
     background-color: var(--accent-bg-color);
 }
 
+@import url("window-mode.css");
 @import url("accent.css");

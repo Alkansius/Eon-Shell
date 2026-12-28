@@ -249,11 +249,27 @@ fn build_ui(
         .build();
     search_entry.add_css_class("eon-settings-search");
 
+    let win_controls = gtk4::WindowControls::new(gtk4::PackType::End);
+    win_controls.set_decoration_layout(Some(":minimize,maximize,close"));
+    win_controls.set_valign(Align::Center);
+    win_controls.set_visible(
+        eon_core::window_mode::current_window_mode() == eon_core::window_mode::WindowMode::Standard,
+    );
+    let wc_live = win_controls.clone();
+    eon_core::window_mode::watch_window_mode(move |mode| {
+        wc_live.set_visible(mode == eon_core::window_mode::WindowMode::Standard);
+    });
+
+    let end_box = GtkBox::new(Orientation::Horizontal, 8);
+    end_box.set_valign(Align::Center);
+    end_box.append(&search_entry);
+    end_box.append(&win_controls);
+
     let header = CenterBox::new();
     header.add_css_class("eon-settings-header");
     header.set_start_widget(Some(&back_btn));
     header.set_center_widget(Some(&header_title));
-    header.set_end_widget(Some(&search_entry));
+    header.set_end_widget(Some(&end_box));
 
     // Wrap header in WindowHandle so dragging anywhere on it moves the window and double-click maximizes it
     let header_handle = WindowHandle::new();

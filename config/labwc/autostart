@@ -22,7 +22,12 @@ if command -v gsettings >/dev/null 2>&1; then
     fi
     gsettings set org.gnome.desktop.interface cursor-theme 'breeze_cursors' 2>/dev/null || true
     gsettings set org.gnome.desktop.interface font-name 'Inter 10' 2>/dev/null || true
-    gsettings set org.gnome.desktop.wm.preferences button-layout ':' 2>/dev/null || true
+    win_mode="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/eon-de/window-mode" 2>/dev/null || echo eon)"
+    if [ "$win_mode" = "standard" ]; then
+        gsettings set org.gnome.desktop.wm.preferences button-layout ':minimize,maximize,close' 2>/dev/null || true
+    else
+        gsettings set org.gnome.desktop.wm.preferences button-layout ':' 2>/dev/null || true
+    fi
 fi
 
 # Start GNOME Keyring (org.freedesktop.secrets) for Wi-Fi, browser & account credentials

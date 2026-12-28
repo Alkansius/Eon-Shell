@@ -4,6 +4,7 @@ pub mod menu;
 pub mod pins;
 pub mod telemetry;
 pub mod toplevel;
+pub mod window_mode;
 
 use gtk4::gdk::Display;
 use gtk4::{CssProvider, STYLE_PROVIDER_PRIORITY_USER};
@@ -88,13 +89,28 @@ pub fn init_dark_theme(css: &str) {
 
     load_with(&provider, accent::current_accent());
 
+    let mode_provider = CssProvider::new();
+    mode_provider.load_from_string(window_mode::gtk4_window_css(
+        window_mode::current_window_mode(),
+    ));
+
     if let Some(display) = Display::default() {
         gtk4::style_context_add_provider_for_display(
             &display,
             &provider,
             STYLE_PROVIDER_PRIORITY_USER + 10,
         );
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &mode_provider,
+            STYLE_PROVIDER_PRIORITY_USER + 11,
+        );
     }
+
+    let mode_live = mode_provider.clone();
+    window_mode::watch_window_mode(move |mode| {
+        mode_live.load_from_string(window_mode::gtk4_window_css(mode));
+    });
 
     if let Some(settings) = gtk4::Settings::default() {
         if let Some(icon_theme) = accent::current_icon_theme() {

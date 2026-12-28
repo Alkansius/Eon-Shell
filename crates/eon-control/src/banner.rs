@@ -168,7 +168,7 @@ pub(crate) fn resolve_target_desktop_id(item: &NotifItem) -> Option<String> {
     {
         Some("org.eonos.Phone.desktop")
     } else if hay.contains("update") || hay.contains("оновлення") {
-        Some("org.eonos.Update.desktop")
+        Some("org.eonos.Settings.desktop")
     } else if hay.contains("screenshot") || hay.contains("знімок") {
         Some("org.eonos.Screenshot.desktop")
     } else {

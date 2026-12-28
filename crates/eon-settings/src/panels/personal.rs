@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use eon_core::accent::{current_accent, palette_for};
+use eon_core::window_mode::{self, WindowMode};
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -329,6 +331,52 @@ fn save_eon_state_file(name: &str, value: &str) {
     let _ = fs::write(path, format!("{value}\n"));
 }
 
+fn reconfigure_eon_frame() {
+    for bin in ["eon-frame", "labwc", "/workspace/build/bin/eon-frame"] {
+        if Command::new(bin)
+            .arg("--reconfigure")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            return;
+        }
+    }
+}
+
+fn apply_window_mode(mode: WindowMode) {
+    save_eon_state_file("window-mode", mode.as_str());
+
+    let cfg = xdg_config_home();
+    for (subdir, css) in [
+        ("gtk-4.0", window_mode::gtk4_window_css(mode)),
+        ("gtk-3.0", window_mode::gtk3_window_css(mode)),
+    ] {
+        let css_path = cfg.join(subdir).join("window-mode.css");
+        if let Some(parent) = css_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(css_path, css);
+    }
+
+    gsettings_set(
+        "org.gnome.desktop.wm.preferences",
+        "button-layout",
+        &format!("'{}'", mode.button_layout()),
+    );
+
+    let rc_path = cfg.join("labwc").join("rc.xml");
+    if let Ok(xml) = fs::read_to_string(&rc_path) {
+        let updated = window_mode::update_rc_xml(&xml, mode);
+        if updated != xml {
+            let _ = fs::write(&rc_path, updated);
+        }
+    }
+    reconfigure_eon_frame();
+}
+
 fn apply_icon_theme(id: &str) {
     gsettings_set("org.gnome.desktop.interface", "icon-theme", &format!("'{id}'"));
     save_eon_state_file("icon-theme", id);
@@ -625,6 +673,41 @@ pub fn build_personalization_panel() -> GtkBox {
 
     // 4. Interface preferences
     page.append(&make_group_title("Interface"));
+
+    // Window Style segmented selector (EON sharp corners + auto-hiding buttons vs Standard CSD)
+    let mode_opts: &[(&str, WindowMode)] = &[("EON", WindowMode::Eon), ("Standard", WindowMode::Standard)];
+    let cur_win_mode = window_mode::current_window_mode();
+    let mode_box = GtkBox::new(Orientation::Horizontal, 6);
+    mode_box.set_valign(Align::Center);
+    let mode_btns: std::rc::Rc<Vec<(WindowMode, Button)>> = std::rc::Rc::new(
+        mode_opts
+            .iter()
+            .map(|&(label, mode)| {
+                let b = Button::with_label(tr(label));
+                b.add_css_class("eon-seg-btn");
+                if cur_win_mode == mode {
+                    b.add_css_class("is-active");
+                }
+                mode_box.append(&b);
+                (mode, b)
+            })
+            .collect(),
+    );
+    for (mode, btn) in mode_btns.iter() {
+        let target_mode = *mode;
+        let all_ref = std::rc::Rc::clone(&mode_btns);
+        btn.connect_clicked(move |_| {
+            apply_window_mode(target_mode);
+            for (m, b) in all_ref.iter() {
+                if *m == target_mode {
+                    b.add_css_class("is-active");
+                } else {
+                    b.remove_css_class("is-active");
+                }
+            }
+        });
+    }
+
     let anim_init = gsettings_get("org.gnome.desktop.interface", "enable-animations")
         .map(|v| v != "false")
         .unwrap_or(true);
@@ -717,6 +800,11 @@ pub fn build_personalization_panel() -> GtkBox {
     }
 
     let rows = vec![
+        make_row_with_widget(
+            "Window Style",
+            Some("Sharp corners with auto-hiding buttons, or standard frames"),
+            &mode_box,
+        ),
         make_switch_row(
             "Enable Animations",
             Some("Smooth transitions in menus, dock, and dialogs"),

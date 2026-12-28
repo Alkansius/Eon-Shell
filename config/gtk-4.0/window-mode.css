@@ -1,0 +1,39 @@
+/* EON Window Mode: eon (sharp 0px corners + EON Frame auto-hiding buttons) */
+window.csd,
+window.csd > decoration,
+window.csd.tiled,
+window.csd.tiled > decoration,
+window.csd.maximized,
+window.csd.fullscreen,
+window.eon-settings-window,
+window.eon-phone-window {
+    border-radius: 0;
+    box-shadow: none;
+    outline: none;
+}
+
+window.csd headerbar windowcontrols,
+window.csd headerbar windowcontrols > button {
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: transparent;
+    box-shadow: none;
+    opacity: 0;
+}
+
+sheet windowcontrols,
+sheet windowcontrols > button,
+dialog headerbar windowcontrols,
+dialog headerbar windowcontrols > button,
+window.dialog headerbar windowcontrols,
+window.dialog headerbar windowcontrols > button {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 2px;
+    color: var(--headerbar-fg-color);
+    opacity: 1;
+}

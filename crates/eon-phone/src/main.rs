@@ -245,8 +245,24 @@ fn build_ui(app: &adw::Application) {
     tabs_box.append(&tab_recents);
     tabs_box.append(&tab_contacts);
 
+    let header_bar = gtk4::CenterBox::new();
+    header_bar.set_center_widget(Some(&tabs_box));
+
+    let win_controls = gtk4::WindowControls::new(gtk4::PackType::End);
+    win_controls.set_decoration_layout(Some(":minimize,maximize,close"));
+    win_controls.set_valign(Align::Center);
+    win_controls.set_margin_end(8);
+    win_controls.set_visible(
+        eon_core::window_mode::current_window_mode() == eon_core::window_mode::WindowMode::Standard,
+    );
+    let wc_live = win_controls.clone();
+    eon_core::window_mode::watch_window_mode(move |mode| {
+        wc_live.set_visible(mode == eon_core::window_mode::WindowMode::Standard);
+    });
+    header_bar.set_end_widget(Some(&win_controls));
+
     let handle = WindowHandle::new();
-    handle.set_child(Some(&tabs_box));
+    handle.set_child(Some(&header_bar));
     root.append(&handle);
 
     // 2. Live Active Call strip (appears only during an active/incoming call)

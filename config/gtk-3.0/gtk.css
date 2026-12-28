@@ -28,22 +28,6 @@ dialog,
     color: #edf2f7;
 }
 
-window.csd,
-window.csd decoration,
-window.csd.tiled,
-window.csd.tiled decoration {
-    border-radius: 8px;
-    box-shadow: none;
-    margin: 0;
-}
-
-window.csd.maximized,
-window.csd.fullscreen {
-    border-radius: 0;
-    box-shadow: none;
-    margin: 0;
-}
-
 /* Headerbars, toolbars, menubars — seamlessly blend with EON Frame #12161b bar */
 headerbar,
 .titlebar,
@@ -75,19 +59,6 @@ headerbar button:checked,
 toolbar button:checked {
     background-color: rgba(55, 199, 201, 0.24);
     color: #ffffff;
-}
-
-/* Remove redundant GNOME CSD window buttons — EON Frame owns close/minimize controls */
-headerbar button.titlebutton,
-.titlebar button.titlebutton {
-    min-width: 0;
-    min-height: 0;
-    padding: 0;
-    margin: 0;
-    border: none;
-    background: transparent;
-    color: transparent;
-    opacity: 0;
 }
 
 /* Menus, popovers, tooltips */
@@ -214,3 +185,5 @@ paned > separator {
     min-width: 1px;
     min-height: 1px;
 }
+
+@import url("window-mode.css");
