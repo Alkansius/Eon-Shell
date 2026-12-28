@@ -2,6 +2,9 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use gtk4::gdk;
 use gtk4::gdk_pixbuf::{InterpType, Pixbuf};
@@ -378,42 +381,168 @@ fn read_last_ota_sync() -> String {
     tr("Automatic OTA enabled").to_string()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum UpdateCheckResult {
+    UpToDate,
+    UpdatesAvailable(Vec<String>),
+    Offline,
+}
+
+fn parse_update_check_output(out: &str) -> UpdateCheckResult {
+    let mut items: Vec<String> = Vec::new();
+    let mut section = "";
+    let mut saw_offline = false;
+
+    for raw_line in out.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("Alpine apk pending updates:") {
+            section = "apk";
+            continue;
+        }
+        if line.starts_with("Flatpak pending updates:") {
+            section = "flatpak";
+            continue;
+        }
+        if line.contains("unreachable (offline)") {
+            saw_offline = true;
+            continue;
+        }
+        if line.contains("UPDATE AVAILABLE") {
+            let label = if line.contains("EONos") {
+                "EON OS"
+            } else if line.contains("EON Shell") {
+                "EON Shell"
+            } else if line.contains("EON Connect") {
+                "EON Connect"
+            } else if line.contains("EON Music") {
+                "EON Music"
+            } else {
+                "EON OS"
+            };
+            if !items.iter().any(|s| s == label) {
+                items.push(label.to_string());
+            }
+            continue;
+        }
+        match section {
+            "apk" => {
+                if (line.contains("Upgrading ") || line.contains("Installing "))
+                    && !items.iter().any(|s| s == "Alpine")
+                {
+                    items.push("Alpine".to_string());
+                }
+            }
+            "flatpak" => {
+                if !line.starts_with("Press Enter")
+                    && !line.starts_with("[eon-update]")
+                    && !items.iter().any(|s| s == "Flatpak")
+                {
+                    items.push("Flatpak".to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !items.is_empty() {
+        UpdateCheckResult::UpdatesAvailable(items)
+    } else if saw_offline {
+        UpdateCheckResult::Offline
+    } else {
+        UpdateCheckResult::UpToDate
+    }
+}
+
 pub fn build_system_panel() -> GtkBox {
     let page = make_page_container();
 
     page.append(&make_group_title("System Updates"));
     let last_sync = read_last_ota_sync();
-    let upd_btns = GtkBox::new(Orientation::Horizontal, 10);
-
-    let check_btn = Button::with_label(tr("Check for Updates"));
-    check_btn.add_css_class("eon-btn");
-    check_btn.connect_clicked(|_| {
-        spawn_detached(
-            "ptyxis",
-            &["--title=EON OS Update", "--", "eon-update", "--check", "--pause"],
-        );
-    });
 
     let update_btn = Button::with_label(tr("Update System"));
     update_btn.add_css_class("eon-btn-primary");
-    update_btn.connect_clicked(|_| {
-        spawn_detached(
-            "ptyxis",
-            &["--title=EON OS Update", "--", "eon-update", "--pause"],
-        );
-    });
 
-    upd_btns.append(&check_btn);
-    upd_btns.append(&update_btn);
+    let status_lbl = Label::new(None);
+    status_lbl.add_css_class("eon-row-sub");
+    status_lbl.set_halign(Align::Start);
+    status_lbl.set_wrap(true);
+    status_lbl.set_margin_top(6);
+    status_lbl.set_visible(false);
+
+    {
+        let st_c = status_lbl.clone();
+        update_btn.connect_clicked(move |btn| {
+            btn.set_sensitive(false);
+            btn.set_label(tr("Checking…"));
+            st_c.remove_css_class("eon-status-err");
+            st_c.add_css_class("eon-status-ok");
+            st_c.set_text(tr("Checking for updates…"));
+            st_c.set_visible(true);
+
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || {
+                let res = run_cmd("eon-update", &["--check"]);
+                let _ = tx.send(res);
+            });
+
+            let btn_c = btn.clone();
+            let st_done = st_c.clone();
+            glib::timeout_add_local(Duration::from_millis(120), move || {
+                if let Ok(res) = rx.try_recv() {
+                    btn_c.set_sensitive(true);
+                    btn_c.set_label(tr("Update System"));
+                    match res {
+                        Some(out) => match parse_update_check_output(&out) {
+                            UpdateCheckResult::UpdatesAvailable(items) => {
+                                st_done.remove_css_class("eon-status-err");
+                                st_done.add_css_class("eon-status-ok");
+                                st_done.set_text(&format!(
+                                    "{} ({})",
+                                    tr("Updates found — installing…"),
+                                    items.join(", ")
+                                ));
+                                spawn_detached(
+                                    "ptyxis",
+                                    &["--title=EON OS Update", "--", "eon-update", "--pause"],
+                                );
+                            }
+                            UpdateCheckResult::UpToDate => {
+                                st_done.remove_css_class("eon-status-err");
+                                st_done.add_css_class("eon-status-ok");
+                                st_done.set_text(tr("Your system is up to date"));
+                            }
+                            UpdateCheckResult::Offline => {
+                                st_done.remove_css_class("eon-status-ok");
+                                st_done.add_css_class("eon-status-err");
+                                st_done.set_text(tr("Unable to check for updates (offline)"));
+                            }
+                        },
+                        None => {
+                            st_done.remove_css_class("eon-status-ok");
+                            st_done.add_css_class("eon-status-err");
+                            st_done.set_text(tr("Unable to check for updates"));
+                        }
+                    }
+                    glib::ControlFlow::Break
+                } else {
+                    glib::ControlFlow::Continue
+                }
+            });
+        });
+    }
 
     page.append(&make_card(vec![
         make_info_row("Last Sync", &last_sync),
         make_row_with_widget(
             "EON OS OTA Update",
             Some("Sync EON Shell, Alpine packages, and Flatpak apps"),
-            &upd_btns,
+            &update_btn,
         ),
     ]));
+    page.append(&status_lbl);
 
     page.append(&make_group_title("About This Device"));
     let os_name = read_os_name();
@@ -460,4 +589,72 @@ pub fn build_system_panel() -> GtkBox {
     )]));
 
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{UpdateCheckResult, parse_update_check_output};
+
+    #[test]
+    fn parses_up_to_date_output() {
+        let out = "\
+EON OS edition            : EON Shell (EON OS-Edge)
+Installed EONos commit    : 9dd0908
+GitHub EONos commit       : 9dd0908 (up to date)
+Installed EON Shell commit: 2737958
+GitHub EON Shell commit   : 2737958 (up to date)
+Installed EON Connect     : f5d93ee
+GitHub EON Connect        : f5d93ee (up to date)
+Installed EON Music       : b3abdd3
+GitHub EON Music          : b3abdd3 (up to date)
+
+Alpine apk pending updates:
+OK: 2541 MiB in 612 packages
+
+Flatpak pending updates:
+";
+        assert_eq!(parse_update_check_output(out), UpdateCheckResult::UpToDate);
+    }
+
+    #[test]
+    fn parses_updates_available_across_sources() {
+        let out = "\
+Installed EONos commit    : aaa
+GitHub EONos commit       : bbb (UPDATE AVAILABLE)
+Installed EON Shell commit: ccc
+GitHub EON Shell commit   : ddd (UPDATE AVAILABLE)
+Installed EON Connect     : eee
+GitHub EON Connect        : fff (up to date)
+Installed EON Music       : ggg
+GitHub EON Music          : hhh (UPDATE AVAILABLE)
+
+Alpine apk pending updates:
+(1/1) Upgrading curl (8.10.0-r0 -> 8.11.0-r0)
+
+Flatpak pending updates:
+org.gnome.Calculator\t47.0\tstable\tflathub
+";
+        assert_eq!(
+            parse_update_check_output(out),
+            UpdateCheckResult::UpdatesAvailable(vec![
+                "EON OS".to_string(),
+                "EON Shell".to_string(),
+                "EON Music".to_string(),
+                "Alpine".to_string(),
+                "Flatpak".to_string(),
+            ])
+        );
+    }
+
+    #[test]
+    fn parses_offline_when_unreachable() {
+        let out = "\
+EON OS edition            : EON Shell (EON OS-Edge)
+Installed EONos commit    : 9dd0908
+GitHub EONos commit       : unreachable (offline)
+Installed EON Shell commit: 2737958
+GitHub EON Shell commit   : unreachable (offline)
+";
+        assert_eq!(parse_update_check_output(out), UpdateCheckResult::Offline);
+    }
 }
