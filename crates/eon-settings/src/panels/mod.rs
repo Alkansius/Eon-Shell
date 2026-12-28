@@ -3,6 +3,7 @@ pub mod hardware;
 pub mod network;
 pub mod personal;
 pub mod phone;
+pub mod printing;
 
 use std::env;
 use std::path::PathBuf;

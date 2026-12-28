@@ -45,6 +45,10 @@ struct ConnectSnapshot {
     device_name: String,
     pubkey_short: String,
     tcp_port: u16,
+    #[serde(default)]
+    contacts_count: usize,
+    #[serde(default)]
+    history_count: usize,
     devices: Vec<DeviceView>,
 }
 
@@ -322,6 +326,15 @@ pub fn build_myphone_panel() -> GtkBox {
                     send_connect_ipc(&format!("ping:{id_pg}"));
                 });
 
+                let sync_btn = Button::with_label(tr("Sync Contacts"));
+                sync_btn.add_css_class("eon-btn");
+                sync_btn.set_sensitive(dev.connected);
+                let st_sy = status_ref.clone();
+                sync_btn.connect_clicked(move |_| {
+                    send_connect_ipc("sync-phone");
+                    st_sy.set_text("Requested contacts & call history sync…");
+                });
+
                 let find_btn = Button::with_label(tr("Ring"));
                 find_btn.add_css_class("eon-btn");
                 find_btn.set_sensitive(dev.connected);
@@ -339,15 +352,28 @@ pub fn build_myphone_panel() -> GtkBox {
 
                 actions.append(&browse_btn);
                 actions.append(&send_btn);
+                actions.append(&sync_btn);
                 actions.append(&ping_btn);
                 actions.append(&find_btn);
                 actions.append(&unpair_btn);
 
-                let sftp_sub = dev
-                    .sftp_url
-                    .as_deref()
-                    .unwrap_or("Enable SFTP in Sailfish EON Connect to browse storage in Files");
-                rows.push(make_row_with_widget("Actions", Some(sftp_sub), &actions));
+                let sftp_sub = if snap.contacts_count > 0 || snap.history_count > 0 {
+                    format!(
+                        "Phonebook: {} contacts · {} calls{}",
+                        snap.contacts_count,
+                        snap.history_count,
+                        dev.sftp_url
+                            .as_deref()
+                            .map(|u| format!("  •  {u}"))
+                            .unwrap_or_default()
+                    )
+                } else {
+                    dev.sftp_url
+                        .as_deref()
+                        .unwrap_or("Enable SFTP in Sailfish EON Connect to browse storage in Files")
+                        .to_string()
+                };
+                rows.push(make_row_with_widget("Actions", Some(&sftp_sub), &actions));
 
                 if let Some(ref ssid) = dev.hotspot_ssid
                     && !ssid.is_empty()

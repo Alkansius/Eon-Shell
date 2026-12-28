@@ -4,6 +4,12 @@ window.eon-settings-window {
     background-color: #12161b;
     color: #edf2f7;
     font-family: "Inter", "DejaVu Sans", sans-serif;
+    border-radius: 4px;
+}
+
+window.eon-settings-window.maximized,
+window.eon-settings-window.fullscreen {
+    border-radius: 0;
 }
 
 /* HeaderBar seamlessly matching EON Frame 16px top bar */

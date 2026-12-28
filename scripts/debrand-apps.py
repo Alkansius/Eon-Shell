@@ -32,6 +32,10 @@ HIDDEN_APPS = (
     "org.freedesktop.IBus.Setup.desktop",
     "nm-connection-editor.desktop",
     "org.freedesktop.MalcontentControl.desktop",
+    "cups.desktop",
+    "hplip.desktop",
+    "hp-uiscan.desktop",
+    "system-config-printer.desktop",
 )
 
 

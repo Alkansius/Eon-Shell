@@ -1,5 +1,5 @@
 diff --git a/include/ssd-internal.h b/include/ssd-internal.h
-index 600b907..3c6afc7 100644
+index 600b907..48381a5 100644
 --- a/include/ssd-internal.h
 +++ b/include/ssd-internal.h
 @@ -79,6 +79,7 @@ struct ssd {
@@ -10,7 +10,15 @@ index 600b907..3c6afc7 100644
  
  		struct wlr_box geometry;
  		struct ssd_state_title {
-@@ -137,6 +138,7 @@ struct ssd {
+@@ -115,6 +116,7 @@ struct ssd {
+ 		struct ssd_border_subtree {
+ 			struct wlr_scene_tree *tree;
+ 			struct wlr_scene_rect *top, *bottom, *left, *right;
++			struct wlr_scene_buffer *corner_tl, *corner_tr, *corner_bl, *corner_br;
+ 		} subtrees[2]; /* indexed by enum ssd_active_state */
+ 	} border;
+ 
+@@ -137,6 +139,7 @@ struct ssd {
  
  struct ssd_button {
  	struct wlr_scene_node *node;
@@ -18,7 +26,7 @@ index 600b907..3c6afc7 100644
  	enum lab_node_type type;
  
  	/*
-@@ -156,6 +158,9 @@ struct ssd_button {
+@@ -156,6 +159,9 @@ struct ssd_button {
  
  	struct scaled_icon_buffer *window_icon;
  
@@ -411,6 +419,230 @@ index 792cbaa..569c340 100644
  
  	cycle_finish(/*switch_focus*/ false);
  	menu_reconfigure();
+diff --git a/src/ssd/ssd-border.c b/src/ssd/ssd-border.c
+index c2c99f8..0022dc5 100644
+--- a/src/ssd/ssd-border.c
++++ b/src/ssd/ssd-border.c
+@@ -1,7 +1,11 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ 
+ #include <assert.h>
++#include <cairo.h>
++#include <math.h>
++#include <string.h>
+ #include <wlr/types/wlr_scene.h>
++#include "buffer.h"
+ #include "common/macros.h"
+ #include "common/scene-helpers.h"
+ #include "config/rcxml.h"
+@@ -10,6 +14,80 @@
+ #include "theme.h"
+ #include "view.h"
+ 
++#ifndef M_PI
++#define M_PI 3.14159265358979323846
++#endif
++
++static bool
++border_corner_never_accepts_input(struct wlr_scene_buffer *buffer, double *sx, double *sy)
++{
++	return false;
++}
++
++static struct lab_data_buffer *
++get_border_corner_buffer(int active, int r, int bw, const float color[4])
++{
++	static struct {
++		struct lab_data_buffer *buf;
++		int r;
++		int bw;
++		float color[4];
++	} cache[2];
++
++	if (r <= 0 || bw <= 0 || active < 0 || active > 1) {
++		return NULL;
++	}
++	if (cache[active].buf && cache[active].r == r && cache[active].bw == bw
++			&& memcmp(cache[active].color, color, sizeof(float) * 4) == 0) {
++		return cache[active].buf;
++	}
++
++	int sz = r + bw;
++	cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, sz, sz);
++	if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
++		if (surf) {
++			cairo_surface_destroy(surf);
++		}
++		return NULL;
++	}
++	cairo_t *cr = cairo_create(surf);
++	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++	cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
++	cairo_paint(cr);
++
++	cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
++	cairo_set_line_width(cr, (double)bw);
++	cairo_set_source_rgba(cr, color[0], color[1], color[2], color[3]);
++	cairo_arc(cr, (double)sz, (double)sz, (double)r + (double)bw * 0.5, M_PI, 1.5 * M_PI);
++	cairo_stroke(cr);
++	cairo_destroy(cr);
++
++	struct lab_data_buffer *next = buffer_adopt_cairo_surface(surf);
++	if (!next) {
++		cairo_surface_destroy(surf);
++		return NULL;
++	}
++	if (cache[active].buf) {
++		wlr_buffer_drop(&cache[active].buf->base);
++	}
++	cache[active].buf = next;
++	cache[active].r = r;
++	cache[active].bw = bw;
++	memcpy(cache[active].color, color, sizeof(float) * 4);
++	return next;
++}
++
++static struct wlr_scene_buffer *
++create_border_corner_node(struct wlr_scene_tree *parent, enum wl_output_transform tx)
++{
++	struct wlr_scene_buffer *sb = lab_wlr_scene_buffer_create(parent, NULL);
++	wlr_scene_buffer_set_transform(sb, tx);
++	wlr_scene_buffer_set_filter_mode(sb, WLR_SCALE_FILTER_NEAREST);
++	sb->point_accepts_input = border_corner_never_accepts_input;
++	wlr_scene_node_set_enabled(&sb->node, false);
++	return sb;
++}
++
+ void
+ ssd_border_create(struct ssd *ssd)
+ {
+@@ -53,6 +131,11 @@ ssd_border_create(struct ssd *ssd)
+ 		wlr_scene_node_set_position(&subtree->top->node,
+ 			theme->border_width + corner_width,
+ 			-(ssd->titlebar.height + theme->border_width));
++
++		subtree->corner_tl = create_border_corner_node(parent, WL_OUTPUT_TRANSFORM_NORMAL);
++		subtree->corner_tr = create_border_corner_node(parent, WL_OUTPUT_TRANSFORM_FLIPPED);
++		subtree->corner_bl = create_border_corner_node(parent, WL_OUTPUT_TRANSFORM_FLIPPED_180);
++		subtree->corner_br = create_border_corner_node(parent, WL_OUTPUT_TRANSFORM_180);
+ 	}
+ 
+ 	if (view->maximized == VIEW_AXIS_BOTH) {
+@@ -92,10 +175,15 @@ ssd_border_update(struct ssd *ssd)
+ 
+ 	struct theme *theme = rc.theme;
+ 
++	int bw = theme->border_width;
+ 	int width = view->current.width;
+ 	int height = view_effective_height(view, /* use_pending */ false);
+-	int full_width = width + 2 * theme->border_width;
++	int full_width = width + 2 * bw;
+ 	int corner_width = ssd_get_corner_width();
++	int r = rc.corner_radius;
++	bool use_rounded = r > 0 && bw > 0 && !ssd->state.was_squared
++		&& ssd->titlebar.height <= 0
++		&& width >= 2 * r && height >= 2 * r;
+ 
+ 	/*
+ 	 * From here on we have to cover the following border scenarios:
+@@ -111,9 +199,7 @@ ssd_border_update(struct ssd *ssd)
+ 	 *  |---------------|
+ 	 *  |_______________|
+ 	 *
+-	 * Tiled or non-tiled with zero title height (full boarder, no title):
+-	 *   _______________
+-	 *  |_______________|
++	 * Tiled or non-tiled with zero title height (full border or EON-DE rounded arcs, no title)
+ 	 */
+ 
+ 	int side_height = ssd->state.was_squared
+@@ -127,31 +213,70 @@ ssd_border_update(struct ssd *ssd)
+ 		: MAX(width - 2 * corner_width, 0);
+ 	int top_x = ssd->titlebar.height <= 0 || ssd->state.was_squared
+ 		? 0
+-		: theme->border_width + corner_width;
++		: bw + corner_width;
+ 
+ 	enum ssd_active_state active;
+ 	FOR_EACH_ACTIVE_STATE(active) {
+ 		struct ssd_border_subtree *subtree = &ssd->border.subtrees[active];
++		if (use_rounded) {
++			struct lab_data_buffer *cbuf = get_border_corner_buffer(
++				active, r, bw, theme->window[active].border_color);
++			if (cbuf) {
++				int sz = r + bw;
++				int horiz_w = MAX(full_width - 2 * sz, 0);
++				int vert_h = MAX(height - 2 * r, 0);
+ 
+-		wlr_scene_rect_set_size(subtree->left,
+-			theme->border_width, side_height);
+-		wlr_scene_node_set_position(&subtree->left->node,
+-			0, side_y);
++				wlr_scene_rect_set_size(subtree->left, bw, vert_h);
++				wlr_scene_node_set_position(&subtree->left->node, 0, r);
+ 
+-		wlr_scene_rect_set_size(subtree->right,
+-			theme->border_width, side_height);
+-		wlr_scene_node_set_position(&subtree->right->node,
+-			theme->border_width + width, side_y);
++				wlr_scene_rect_set_size(subtree->right, bw, vert_h);
++				wlr_scene_node_set_position(&subtree->right->node, bw + width, r);
+ 
+-		wlr_scene_rect_set_size(subtree->bottom,
+-			full_width, theme->border_width);
+-		wlr_scene_node_set_position(&subtree->bottom->node,
+-			0, height);
++				wlr_scene_rect_set_size(subtree->bottom, horiz_w, bw);
++				wlr_scene_node_set_position(&subtree->bottom->node, sz, height);
++
++				wlr_scene_rect_set_size(subtree->top, horiz_w, bw);
++				wlr_scene_node_set_position(&subtree->top->node, sz, -bw);
++
++				struct {
++					struct wlr_scene_buffer *node;
++					int x, y;
++				} corners[4] = {
++					{ subtree->corner_tl, 0, -bw },
++					{ subtree->corner_tr, full_width - sz, -bw },
++					{ subtree->corner_bl, 0, height - r },
++					{ subtree->corner_br, full_width - sz, height - r },
++				};
++				for (int i = 0; i < 4; i++) {
++					if (corners[i].node->buffer != &cbuf->base) {
++						wlr_scene_buffer_set_buffer(corners[i].node, &cbuf->base);
++					}
++					wlr_scene_buffer_set_dest_size(corners[i].node, sz, sz);
++					wlr_scene_node_set_position(&corners[i].node->node,
++						corners[i].x, corners[i].y);
++					wlr_scene_node_set_enabled(&corners[i].node->node, true);
++				}
++				continue;
++			}
++		}
++
++		wlr_scene_node_set_enabled(&subtree->corner_tl->node, false);
++		wlr_scene_node_set_enabled(&subtree->corner_tr->node, false);
++		wlr_scene_node_set_enabled(&subtree->corner_bl->node, false);
++		wlr_scene_node_set_enabled(&subtree->corner_br->node, false);
++
++		wlr_scene_rect_set_size(subtree->left, bw, side_height);
++		wlr_scene_node_set_position(&subtree->left->node, 0, side_y);
++
++		wlr_scene_rect_set_size(subtree->right, bw, side_height);
++		wlr_scene_node_set_position(&subtree->right->node, bw + width, side_y);
++
++		wlr_scene_rect_set_size(subtree->bottom, full_width, bw);
++		wlr_scene_node_set_position(&subtree->bottom->node, 0, height);
+ 
+-		wlr_scene_rect_set_size(subtree->top,
+-			top_width, theme->border_width);
++		wlr_scene_rect_set_size(subtree->top, top_width, bw);
+ 		wlr_scene_node_set_position(&subtree->top->node,
+-			top_x, -(ssd->titlebar.height + theme->border_width));
++			top_x, -(ssd->titlebar.height + bw));
+ 	}
+ }
+ 
 diff --git a/src/ssd/ssd-button.c b/src/ssd/ssd-button.c
 index 7342dfa..a31151f 100644
 --- a/src/ssd/ssd-button.c
@@ -1095,7 +1327,7 @@ index 092ca55..75ed285 100644
  
  	/*
 diff --git a/src/view.c b/src/view.c
-index f24a9b9..a9d1dfb 100644
+index f24a9b9..b7ce7c5 100644
 --- a/src/view.c
 +++ b/src/view.c
 @@ -1,7 +1,16 @@
@@ -1115,7 +1347,7 @@ index f24a9b9..a9d1dfb 100644
  #include <wlr/types/wlr_cursor.h>
  #include <wlr/types/wlr_keyboard_group.h>
  #include <wlr/types/wlr_output_layout.h>
-@@ -463,11 +472,725 @@ view_discover_output(struct view *view, struct wlr_box *geometry)
+@@ -463,11 +472,738 @@ view_discover_output(struct view *view, struct wlr_box *geometry)
  	return false;
  }
  
@@ -1235,10 +1467,23 @@ index f24a9b9..a9d1dfb 100644
 +		eff_h = view->current.height;
 +	}
 +
++	int orig_rel_x = view->current.x - ob.x;
++	int orig_rel_y = view->current.y - tb_h - ob.y;
 +	int full_w = view->current.width;
 +	int full_h = eff_h + tb_h;
-+	int rel_x = view->current.x - ob.x;
-+	int rel_y = view->current.y - tb_h - ob.y;
++	int rel_x = orig_rel_x;
++	int rel_y = orig_rel_y;
++
++	/* Inset Ambience blur slightly inside rounded corners so square blur edges never bleed out */
++	int blur_inset = (rc.corner_radius > 0 && !view->fullscreen && view->maximized != VIEW_AXIS_BOTH)
++		? MIN(rc.corner_radius / 2, 2)
++		: 0;
++	if (blur_inset > 0 && full_w > blur_inset * 4 && full_h > blur_inset * 4) {
++		rel_x += blur_inset;
++		rel_y += blur_inset;
++		full_w -= blur_inset * 2;
++		full_h -= blur_inset * 2;
++	}
 +
 +	/* Clamp visible window region to output bounds to avoid edge stretch */
 +	int vis_x0 = MAX(rel_x, 0);
@@ -1283,7 +1528,7 @@ index f24a9b9..a9d1dfb 100644
 +	}
 +
 +	wlr_scene_node_set_position(&view->ambience_blur->node,
-+		vis_x0 - rel_x, -tb_h + (vis_y0 - rel_y));
++		vis_x0 - orig_rel_x, -tb_h + (vis_y0 - orig_rel_y));
 +	wlr_scene_buffer_set_source_box(view->ambience_blur, &fbox);
 +	wlr_scene_buffer_set_dest_size(view->ambience_blur, dest_w, dest_h);
 +	wlr_scene_node_lower_to_bottom(&view->ambience_blur->node);
@@ -1841,7 +2086,7 @@ index f24a9b9..a9d1dfb 100644
  	if (view->impl->set_activated) {
  		view->impl->set_activated(view, activated);
  	}
-@@ -564,6 +1287,9 @@ void
+@@ -564,6 +1300,9 @@ void
  view_moved(struct view *view)
  {
  	assert(view);
@@ -1851,7 +2096,7 @@ index f24a9b9..a9d1dfb 100644
  	wlr_scene_node_set_position(&view->scene_tree->node,
  		view->current.x, view->current.y);
  	/*
-@@ -576,6 +1302,7 @@ view_moved(struct view *view)
+@@ -576,6 +1315,7 @@ view_moved(struct view *view)
  	}
  	view_update_outputs(view);
  	ssd_update_geometry(view->ssd);
@@ -1859,7 +2104,7 @@ index f24a9b9..a9d1dfb 100644
  	cursor_update_focus();
  	if (rc.resize_indicator && server.grabbed_view == view) {
  		resize_indicator_update(view);
-@@ -825,6 +1552,7 @@ view_minimize(struct view *view, bool minimized)
+@@ -825,6 +1565,7 @@ view_minimize(struct view *view, bool minimized)
  			desktop_focus_view(view, /* raise */ true);
  		}
  	}
@@ -1867,7 +2112,7 @@ index f24a9b9..a9d1dfb 100644
  }
  
  bool
-@@ -1357,6 +2085,7 @@ view_set_maximized(struct view *view, enum view_axis maximized)
+@@ -1357,6 +2098,7 @@ view_set_maximized(struct view *view, enum view_axis maximized)
  	}
  
  	view->maximized = maximized;
@@ -1875,7 +2120,7 @@ index f24a9b9..a9d1dfb 100644
  	wl_signal_emit_mutable(&view->events.maximized, NULL);
  
  	/*
-@@ -1400,6 +2129,68 @@ view_is_floating(struct view *view)
+@@ -1400,6 +2142,68 @@ view_is_floating(struct view *view)
  		|| view_is_tiled(view));
  }
  
@@ -1944,7 +2189,7 @@ index f24a9b9..a9d1dfb 100644
  static void
  view_notify_tiled(struct view *view)
  {
-@@ -1407,6 +2198,7 @@ view_notify_tiled(struct view *view)
+@@ -1407,6 +2211,7 @@ view_notify_tiled(struct view *view)
  	if (view->impl->notify_tiled) {
  		view->impl->notify_tiled(view);
  	}
@@ -1952,7 +2197,7 @@ index f24a9b9..a9d1dfb 100644
  }
  
  /* Reset tiled state of view without changing geometry */
-@@ -1736,6 +2528,7 @@ view_set_fullscreen(struct view *view, bool fullscreen)
+@@ -1736,6 +2541,7 @@ view_set_fullscreen(struct view *view, bool fullscreen)
  	}
  
  	set_fullscreen(view, fullscreen);
@@ -1960,7 +2205,7 @@ index f24a9b9..a9d1dfb 100644
  	if (view_is_floating(view)) {
  		view_apply_natural_geometry(view);
  	} else {
-@@ -2574,6 +3367,9 @@ view_destroy(struct view *view)
+@@ -2574,6 +3380,9 @@ view_destroy(struct view *view)
  	clear_last_placement(view);
  	view_set_icon(view, NULL, NULL);
  	menu_on_view_destroy(view);

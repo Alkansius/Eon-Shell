@@ -488,6 +488,73 @@ struct BtDevice {
     name: String,
     connected: bool,
     paired: bool,
+    icon_name: &'static str,
+    battery: Option<u8>,
+}
+
+fn bt_symbolic_icon(raw_icon: &str) -> &'static str {
+    let low = raw_icon.trim().to_ascii_lowercase();
+    if low.contains("mouse") {
+        "input-mouse-symbolic"
+    } else if low.contains("keyboard") {
+        "input-keyboard-symbolic"
+    } else if low.contains("headset") {
+        "audio-headset-symbolic"
+    } else if low.contains("headphone") {
+        "audio-headphones-symbolic"
+    } else if low.contains("audio-card") || low.contains("speaker") || low.contains("hifi") {
+        "audio-speakers-symbolic"
+    } else if low.contains("phone") {
+        "phone-symbolic"
+    } else {
+        "bluetooth-active-symbolic"
+    }
+}
+
+fn parse_bt_battery(info: &str) -> Option<u8> {
+    for line in info.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Battery Percentage:")
+            && let Some(start) = rest.find('(')
+            && let Some(end) = rest[start + 1..].find(')')
+        {
+            let pct_str = rest[start + 1..start + 1 + end].trim();
+            if let Ok(pct) = pct_str.parse::<u8>() {
+                return Some(pct.min(100));
+            }
+        }
+    }
+    None
+}
+
+fn run_bt_pair_and_connect(mac: &str) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let script = format!(
+        "agent NoInputNoOutput\ndefault-agent\ntrust {mac}\npair {mac}\nconnect {mac}\nquit\n"
+    );
+    let mut child = Command::new("bluetoothctl")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("bluetoothctl: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(script.as_bytes());
+    }
+    let _ = child.wait();
+
+    // Fallback direct trust & connect for JustWorks BLE mice/keyboards and already-bonded headsets.
+    let _ = run_cmd("bluetoothctl", &["trust", mac]);
+    if let Some(info) = run_cmd("bluetoothctl", &["info", mac])
+        && info.contains("Connected: yes")
+    {
+        return Ok(format!("Connected to {mac}"));
+    }
+    run_cmd_status("bluetoothctl", &["connect", mac])
+        .map(|_| format!("Connected to {mac}"))
+        .map_err(|e| format!("Failed to connect {mac}: {e}"))
 }
 
 fn list_bt_devices() -> Vec<BtDevice> {
@@ -506,15 +573,71 @@ fn list_bt_devices() -> Vec<BtDevice> {
         let name = parts.next().unwrap_or(mac).trim().to_string();
         let info = run_cmd("bluetoothctl", &["info", mac]).unwrap_or_default();
         let connected = info.contains("Connected: yes");
-        let paired = info.contains("Paired: yes");
+        let paired = info.contains("Paired: yes") || info.contains("Bonded: yes");
+        let raw_icon = info
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("Icon:"))
+            .unwrap_or("");
+        let icon_name = bt_symbolic_icon(raw_icon);
+        let battery = parse_bt_battery(&info);
         out.push(BtDevice {
             mac: mac.to_string(),
             name,
             connected,
             paired,
+            icon_name,
+            battery,
         });
     }
+    out.sort_by_key(|d| (!d.connected, !d.paired, d.name.to_lowercase()));
     out
+}
+
+fn spawn_bt_action<F>(
+    btn: &Button,
+    status_lbl: &Label,
+    busy_text: &str,
+    rr: &Rc<RefCell<Option<Box<dyn Fn()>>>>,
+    work: F,
+) where
+    F: FnOnce() -> Result<String, String> + Send + 'static,
+{
+    btn.set_sensitive(false);
+    status_lbl.remove_css_class("eon-status-err");
+    status_lbl.add_css_class("eon-status-ok");
+    status_lbl.set_text(tr(busy_text));
+
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+
+    let btn_c = btn.clone();
+    let st_c = status_lbl.clone();
+    let rr_c = Rc::clone(rr);
+    glib::timeout_add_local(Duration::from_millis(120), move || {
+        if let Ok(res) = rx.try_recv() {
+            btn_c.set_sensitive(true);
+            match res {
+                Ok(msg) => {
+                    st_c.remove_css_class("eon-status-err");
+                    st_c.add_css_class("eon-status-ok");
+                    st_c.set_text(&msg);
+                }
+                Err(err) => {
+                    st_c.remove_css_class("eon-status-ok");
+                    st_c.add_css_class("eon-status-err");
+                    st_c.set_text(&err);
+                }
+            }
+            if let Some(f) = rr_c.borrow().as_ref() {
+                f();
+            }
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
+    });
 }
 
 pub fn build_bluetooth_panel() -> GtkBox {
@@ -524,7 +647,7 @@ pub fn build_bluetooth_panel() -> GtkBox {
     let title = make_group_title("Bluetooth");
     title.set_hexpand(true);
 
-    let scan_btn = Button::with_label("Scan (6s)");
+    let scan_btn = Button::with_label(tr("Scan (6s)"));
     scan_btn.add_css_class("eon-btn");
     scan_btn.set_valign(Align::End);
 
@@ -544,19 +667,27 @@ pub fn build_bluetooth_panel() -> GtkBox {
     list_card.add_css_class("eon-card");
     page.append(&list_card);
 
+    let status_lbl = Label::new(None);
+    status_lbl.add_css_class("eon-row-sub");
+    status_lbl.set_halign(Align::Start);
+    status_lbl.set_wrap(true);
+    status_lbl.set_margin_top(6);
+    page.append(&status_lbl);
+
     let refresh_bt: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let refresh_ref = Rc::clone(&refresh_bt);
 
     let build_list = {
         let list_card = list_card.clone();
         let refresh_ref = Rc::clone(&refresh_ref);
+        let status_lbl = status_lbl.clone();
         move || {
             while let Some(c) = list_card.first_child() {
                 list_card.remove(&c);
             }
             let devs = list_bt_devices();
             if devs.is_empty() {
-                let lbl = Label::new(Some("No paired or nearby Bluetooth devices"));
+                let lbl = Label::new(Some(tr("No paired or nearby Bluetooth devices")));
                 lbl.add_css_class("eon-row-sub");
                 list_card.append(&make_row_with_widget(
                     "Devices",
@@ -571,51 +702,104 @@ pub fn build_bluetooth_panel() -> GtkBox {
                     sep.add_css_class("eon-row-sep");
                     list_card.append(&sep);
                 }
+
+                let row = GtkBox::new(Orientation::Horizontal, 14);
+                row.add_css_class("eon-row");
+                row.set_valign(Align::Center);
+
+                let icon = gtk4::Image::from_icon_name(dev.icon_name);
+                icon.set_pixel_size(22);
+                icon.set_valign(Align::Center);
+                row.append(&icon);
+
+                let text_col = GtkBox::new(Orientation::Vertical, 2);
+                text_col.set_hexpand(true);
+                text_col.set_valign(Align::Center);
+
+                let name_lbl = Label::new(Some(&dev.name));
+                name_lbl.add_css_class("eon-row-title");
+                name_lbl.set_halign(Align::Start);
+                name_lbl.set_wrap(true);
+                text_col.append(&name_lbl);
+
+                let state_txt = if dev.connected {
+                    tr("Connected")
+                } else if dev.paired {
+                    tr("Paired")
+                } else {
+                    tr("Available")
+                };
+                let sub = match dev.battery {
+                    Some(pct) => format!("{} · {state_txt} · {pct}%", dev.mac),
+                    None => format!("{} · {state_txt}", dev.mac),
+                };
+                let sub_lbl = Label::new(Some(&sub));
+                sub_lbl.add_css_class("eon-row-sub");
+                sub_lbl.set_halign(Align::Start);
+                sub_lbl.set_wrap(true);
+                text_col.append(&sub_lbl);
+                row.append(&text_col);
+
                 let actions = GtkBox::new(Orientation::Horizontal, 8);
-                let btn = Button::with_label(if dev.connected {
+                actions.set_valign(Align::Center);
+
+                let btn = Button::with_label(tr(if dev.connected {
                     "Disconnect"
                 } else if dev.paired {
                     "Connect"
                 } else {
                     "Pair & Connect"
-                });
+                }));
                 btn.add_css_class(if dev.connected {
                     "eon-btn"
                 } else {
                     "eon-btn-primary"
                 });
+
                 let mac = dev.mac.clone();
                 let conn = dev.connected;
                 let paired = dev.paired;
                 let rr = Rc::clone(&refresh_ref);
-                btn.connect_clicked(move |_| {
+                let st_c = status_lbl.clone();
+                btn.connect_clicked(move |b| {
+                    let mac_w = mac.clone();
                     if conn {
-                        let _ = run_cmd("bluetoothctl", &["disconnect", &mac]);
+                        spawn_bt_action(b, &st_c, "Connecting…", &rr, move || {
+                            run_cmd_status("bluetoothctl", &["disconnect", &mac_w])
+                                .map(|_| format!("Disconnected {mac_w}"))
+                        });
+                    } else if paired {
+                        spawn_bt_action(b, &st_c, "Connecting…", &rr, move || {
+                            let _ = run_cmd("bluetoothctl", &["trust", &mac_w]);
+                            run_cmd_status("bluetoothctl", &["connect", &mac_w])
+                                .map(|_| format!("Connected to {mac_w}"))
+                        });
                     } else {
-                        if !paired {
-                            let _ = run_cmd("bluetoothctl", &["pair", &mac]);
-                            let _ = run_cmd("bluetoothctl", &["trust", &mac]);
-                        }
-                        let _ = run_cmd("bluetoothctl", &["connect", &mac]);
-                    }
-                    if let Some(f) = rr.borrow().as_ref() {
-                        f();
+                        spawn_bt_action(b, &st_c, "Pairing…", &rr, move || {
+                            run_bt_pair_and_connect(&mac_w)
+                        });
                     }
                 });
                 actions.append(&btn);
 
-                let sub = format!(
-                    "{} · {}",
-                    dev.mac,
-                    if dev.connected {
-                        "Connected"
-                    } else if dev.paired {
-                        "Paired"
-                    } else {
-                        "Available"
-                    }
-                );
-                list_card.append(&make_row_with_widget(&dev.name, Some(&sub), &actions));
+                if dev.paired {
+                    let rm_btn = Button::with_label(tr("Remove"));
+                    rm_btn.add_css_class("eon-btn");
+                    let mac_rm = dev.mac.clone();
+                    let rr_rm = Rc::clone(&refresh_ref);
+                    let st_rm = status_lbl.clone();
+                    rm_btn.connect_clicked(move |b| {
+                        let mac_w = mac_rm.clone();
+                        spawn_bt_action(b, &st_rm, "Removing…", &rr_rm, move || {
+                            run_cmd_status("bluetoothctl", &["remove", &mac_w])
+                                .map(|_| format!("Removed {mac_w}"))
+                        });
+                    });
+                    actions.append(&rm_btn);
+                }
+
+                row.append(&actions);
+                list_card.append(&row);
             }
         }
     };

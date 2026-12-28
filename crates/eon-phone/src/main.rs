@@ -522,6 +522,8 @@ fn build_ui(app: &adw::Application) {
     contacts_page.append(&contacts_scroll);
     stack.add_named(&contacts_page, Some("contacts"));
 
+    let cached_phone_data: Rc<RefCell<PhoneDataFile>> = Rc::new(RefCell::new(PhoneDataFile::default()));
+
     // Wire tab switching
     let all_tabs = [tab_dial.clone(), tab_recents.clone(), tab_contacts.clone()];
     for (btn, name) in [
@@ -531,12 +533,21 @@ fn build_ui(app: &adw::Application) {
     ] {
         let st = stack.clone();
         let tabs_c = all_tabs.clone();
+        let data_c = Rc::clone(&cached_phone_data);
         btn.connect_clicked(move |clicked| {
             st.set_visible_child_name(name);
             for t in &tabs_c {
                 t.remove_css_class("is-active");
             }
             clicked.add_css_class("is-active");
+            let should_sync = match name {
+                "recents" => data_c.borrow().history.is_empty(),
+                "contacts" => data_c.borrow().contacts.is_empty(),
+                _ => false,
+            };
+            if should_sync {
+                ipc::send(ipc::SOCK_CONNECT, "sync-phone");
+            }
         });
     }
 
@@ -580,8 +591,6 @@ fn build_ui(app: &adw::Application) {
             }
         });
     }
-
-    let cached_phone_data: Rc<RefCell<PhoneDataFile>> = Rc::new(RefCell::new(PhoneDataFile::default()));
 
     let render_recents = {
         let list = recents_list.clone();

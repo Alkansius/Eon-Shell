@@ -8,6 +8,12 @@ window.eon-phone-window {
     color: #f0f7fa;
     font-family: "Inter", "DejaVu Sans", sans-serif;
     border-top: 2px solid @eon_accent;
+    border-radius: 4px;
+}
+
+window.eon-phone-window.maximized,
+window.eon-phone-window.fullscreen {
+    border-radius: 0;
 }
 
 /* Sailfish top tabs directly under the glowing top accent edge */

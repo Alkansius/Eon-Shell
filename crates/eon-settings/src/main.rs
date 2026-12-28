@@ -101,6 +101,12 @@ const CATEGORIES: &[CategorySpec] = &[
                 icon: "preferences-system-power",
                 keywords: "power battery brightness backlight profile balanced performance saver sleep живлення батарея яскравість сон",
             },
+            PanelSpec {
+                id: "printing",
+                title: "Printing",
+                icon: "printer",
+                keywords: "printing printer printers print cups usb ipp pdf paper ink друк принтер принтери сканер папір",
+            },
         ],
     },
     CategorySpec {
@@ -162,6 +168,7 @@ fn build_panel_widget(panel_id: &str) -> GtkBox {
         "keyboard" => panels::hardware::build_keyboard_panel(),
         "mouse" => panels::hardware::build_mouse_panel(),
         "power" => panels::hardware::build_power_panel(),
+        "printing" => panels::printing::build_printing_panel(),
         "network" => panels::network::build_network_panel(),
         "bluetooth" => panels::network::build_bluetooth_panel(),
         "myphone" => panels::phone::build_myphone_panel(),
@@ -181,6 +188,7 @@ fn find_panel_spec(id: &str) -> Option<PanelSpec> {
         "display" | "monitor" | "monitors" | "scale" => "displays",
         "audio" => "sound",
         "touchpad" => "mouse",
+        "printer" | "printers" | "print" | "cups" => "printing",
         "about" => "system",
         other => other,
     };

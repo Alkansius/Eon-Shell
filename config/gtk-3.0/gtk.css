@@ -31,7 +31,12 @@ dialog,
 window.csd,
 window.csd decoration,
 window.csd.tiled,
-window.csd.tiled decoration,
+window.csd.tiled decoration {
+    border-radius: 4px;
+    box-shadow: none;
+    margin: 0;
+}
+
 window.csd.maximized,
 window.csd.fullscreen {
     border-radius: 0;
