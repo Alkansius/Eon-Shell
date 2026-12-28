@@ -156,11 +156,9 @@ fn resolve_icon_for_desktop_id(desktop_id: &str) -> (Image, String) {
         return (img, name);
     }
     let stem = pins::stem(desktop_id);
-    let fallback_icon = if stem.contains("epiphany")
-        || stem.contains("firefox")
-        || stem.contains("chromium")
-        || stem.contains("chrome")
-    {
+    let fallback_icon = if stem.contains("chromium") || stem.contains("chrome") {
+        "chromium"
+    } else if stem.contains("epiphany") || stem.contains("firefox") {
         "internet-web-browser"
     } else if stem.contains("nautilus") || stem.contains("thunar") {
         "system-file-manager"

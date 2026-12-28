@@ -24,7 +24,7 @@ OVERRIDES = {
 
 ICON_OVERRIDES = {
     "io.bassi.Amberol.desktop": "eon-music",
-    "chromium.desktop": "org.gnome.Epiphany",
+    "chromium.desktop": "chromium",
     "firefox.desktop": "org.gnome.Epiphany",
 }
 
