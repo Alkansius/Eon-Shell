@@ -548,3 +548,93 @@ button.eon-cc-media-ring-btn.is-active {
     color: @eon_accent_bright;
     background-color: @eon_accent_muted;
 }
+
+window.eon-bt-window {
+    background-color: transparent;
+}
+
+.eon-bt-dialog {
+    background-color: rgba(14, 19, 25, 0.94);
+    border: 1px solid rgba(55, 199, 201, 0.42);
+    border-radius: 5px;
+    padding: 18px 20px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.58);
+}
+
+.eon-bt-icon {
+    color: @eon_accent_bright;
+}
+
+.eon-bt-title {
+    color: #f8fafc;
+    font-size: 14.5px;
+    font-weight: 700;
+}
+
+.eon-bt-device {
+    color: @eon_accent_bright;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.eon-bt-sub {
+    color: #cbd5e1;
+    font-size: 12.5px;
+}
+
+.eon-bt-pin-box {
+    background-color: rgba(8, 12, 17, 0.85);
+    border: 1px solid rgba(55, 199, 201, 0.30);
+    border-radius: 5px;
+    padding: 12px 14px;
+}
+
+.eon-bt-pin {
+    color: @eon_accent_bright;
+    font-family: monospace;
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: 3px;
+}
+
+.eon-bt-entry {
+    background-color: rgba(8, 12, 17, 0.90);
+    color: #f8fafc;
+    border: 1px solid rgba(55, 199, 201, 0.40);
+    border-radius: 5px;
+    padding: 8px 10px;
+    font-family: monospace;
+    font-size: 16px;
+}
+
+button.eon-bt-btn {
+    background-color: rgba(255, 255, 255, 0.08);
+    background-image: none;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 5px;
+    color: #e2e8f0;
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 7px 14px;
+    box-shadow: none;
+}
+
+button.eon-bt-btn:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+button.eon-bt-btn-primary {
+    background-color: @eon_accent;
+    background-image: none;
+    border: 1px solid @eon_accent_bright;
+    border-radius: 5px;
+    color: #071014;
+    font-size: 12.5px;
+    font-weight: 700;
+    padding: 7px 16px;
+    box-shadow: none;
+}
+
+button.eon-bt-btn-primary:hover {
+    background-color: @eon_accent_bright;
+}

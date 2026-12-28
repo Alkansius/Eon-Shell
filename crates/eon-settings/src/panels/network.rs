@@ -5,7 +5,10 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use gtk4::gio;
 use gtk4::glib;
+use gtk4::glib::prelude::ToVariant;
+use gtk4::glib::variant::ObjectPath;
 use gtk4::prelude::*;
 use gtk4::{
     Align, Box as GtkBox, Button, Image, Label, Orientation, PasswordEntry, Switch,
@@ -482,7 +485,7 @@ pub fn build_network_panel() -> GtkBox {
     page
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct BtDevice {
     mac: String,
     name: String,
@@ -527,34 +530,322 @@ fn parse_bt_battery(info: &str) -> Option<u8> {
     None
 }
 
-fn run_bt_pair_and_connect(mac: &str) -> Result<String, String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
+fn bt_system_bus() -> Option<gio::DBusConnection> {
+    gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE).ok()
+}
 
-    let script = format!(
-        "agent NoInputNoOutput\ndefault-agent\ntrust {mac}\npair {mac}\nconnect {mac}\nquit\n"
+fn bt_find_adapter_and_device(
+    conn: &gio::DBusConnection,
+    mac: &str,
+) -> (String, String) {
+    let target_upper = mac.trim().to_ascii_uppercase();
+    let fallback_adapter = "/org/bluez/hci0".to_string();
+    let fallback_dev = format!(
+        "{fallback_adapter}/dev_{}",
+        target_upper.replace(':', "_")
     );
-    let mut child = Command::new("bluetoothctl")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("bluetoothctl: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(script.as_bytes());
-    }
-    let _ = child.wait();
 
-    // Fallback direct trust & connect for JustWorks BLE mice/keyboards and already-bonded headsets.
-    let _ = run_cmd("bluetoothctl", &["trust", mac]);
-    if let Some(info) = run_cmd("bluetoothctl", &["info", mac])
-        && info.contains("Connected: yes")
-    {
-        return Ok(format!("Connected to {mac}"));
+    let Ok(reply) = conn.call_sync(
+        Some("org.bluez"),
+        "/",
+        "org.freedesktop.DBus.ObjectManager",
+        "GetManagedObjects",
+        None,
+        None,
+        gio::DBusCallFlags::NONE,
+        3000,
+        gio::Cancellable::NONE,
+    ) else {
+        return (fallback_adapter, fallback_dev);
+    };
+
+    let objs = reply.child_value(0);
+    let mut found_adapter: Option<String> = None;
+    let mut found_device: Option<String> = None;
+
+    for i in 0..objs.n_children() {
+        let entry = objs.child_value(i);
+        if entry.n_children() < 2 {
+            continue;
+        }
+        let Some(path) = entry.child_value(0).get::<ObjectPath>() else {
+            continue;
+        };
+        let path_str = path.to_string();
+        let ifaces = entry.child_value(1);
+        for j in 0..ifaces.n_children() {
+            let iface_entry = ifaces.child_value(j);
+            if iface_entry.n_children() < 2 {
+                continue;
+            }
+            let Some(iface_name) = iface_entry.child_value(0).get::<String>() else {
+                continue;
+            };
+            if iface_name == "org.bluez.Adapter1" && found_adapter.is_none() {
+                found_adapter = Some(path_str.clone());
+            } else if iface_name == "org.bluez.Device1" && !target_upper.is_empty() {
+                let props = iface_entry.child_value(1);
+                for k in 0..props.n_children() {
+                    let pe = props.child_value(k);
+                    if pe.n_children() >= 2
+                        && pe.child_value(0).get::<String>().as_deref() == Some("Address")
+                    {
+                        let vw = pe.child_value(1);
+                        let inner = vw.as_variant().unwrap_or(vw);
+                        if inner
+                            .get::<String>()
+                            .is_some_and(|a| a.eq_ignore_ascii_case(&target_upper))
+                        {
+                            found_device = Some(path_str.clone());
+                        }
+                    }
+                }
+            }
+        }
     }
+
+    let adapter = found_adapter.unwrap_or(fallback_adapter);
+    let dev = found_device
+        .unwrap_or_else(|| format!("{adapter}/dev_{}", target_upper.replace(':', "_")));
+    (adapter, dev)
+}
+
+fn bt_set_prop_sync(
+    conn: &gio::DBusConnection,
+    path: &str,
+    iface: &str,
+    prop: &str,
+    value: glib::Variant,
+) -> Result<(), String> {
+    conn.call_sync(
+        Some("org.bluez"),
+        path,
+        "org.freedesktop.DBus.Properties",
+        "Set",
+        Some(&(iface, prop, value).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        4000,
+        gio::Cancellable::NONE,
+    )
+    .map(|_| ())
+    .map_err(|e| e.message().to_string())
+}
+
+fn bt_get_bool_prop(conn: &gio::DBusConnection, path: &str, iface: &str, prop: &str) -> bool {
+    let Ok(res) = conn.call_sync(
+        Some("org.bluez"),
+        path,
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        Some(&(iface, prop).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        2000,
+        gio::Cancellable::NONE,
+    ) else {
+        return false;
+    };
+    let v = res.child_value(0);
+    v.as_variant().unwrap_or(v).get::<bool>().unwrap_or(false)
+}
+
+fn bt_call_device_method(
+    conn: &gio::DBusConnection,
+    device_path: &str,
+    method: &str,
+    timeout_ms: i32,
+) -> Result<(), String> {
+    conn.call_sync(
+        Some("org.bluez"),
+        device_path,
+        "org.bluez.Device1",
+        method,
+        None,
+        None,
+        gio::DBusCallFlags::NONE,
+        timeout_ms,
+        gio::Cancellable::NONE,
+    )
+    .map(|_| ())
+    .map_err(|e| e.message().to_string())
+}
+
+fn bt_ensure_adapter_ready(discoverable: Option<bool>) {
+    let _ = run_cmd("rfkill", &["unblock", "bluetooth"]);
+    if let Some(conn) = bt_system_bus() {
+        let (adapter, _) = bt_find_adapter_and_device(&conn, "");
+        let _ = bt_set_prop_sync(&conn, &adapter, "org.bluez.Adapter1", "Powered", true.to_variant());
+        let _ = bt_set_prop_sync(&conn, &adapter, "org.bluez.Adapter1", "PairableTimeout", 0u32.to_variant());
+        let _ = bt_set_prop_sync(&conn, &adapter, "org.bluez.Adapter1", "Pairable", true.to_variant());
+        if let Some(disc) = discoverable {
+            let _ = bt_set_prop_sync(
+                &conn,
+                &adapter,
+                "org.bluez.Adapter1",
+                "DiscoverableTimeout",
+                180u32.to_variant(),
+            );
+            let _ = bt_set_prop_sync(
+                &conn,
+                &adapter,
+                "org.bluez.Adapter1",
+                "Discoverable",
+                disc.to_variant(),
+            );
+        }
+    } else {
+        let _ = run_cmd("bluetoothctl", &["power", "on"]);
+        let _ = run_cmd("bluetoothctl", &["pairable", "on"]);
+        if let Some(disc) = discoverable {
+            let _ = run_cmd("bluetoothctl", &["discoverable", if disc { "on" } else { "off" }]);
+        }
+    }
+}
+
+fn bt_set_adapter_discoverable(discoverable: bool) {
+    if let Some(conn) = bt_system_bus() {
+        let (adapter, _) = bt_find_adapter_and_device(&conn, "");
+        let _ = bt_set_prop_sync(
+            &conn,
+            &adapter,
+            "org.bluez.Adapter1",
+            "DiscoverableTimeout",
+            180u32.to_variant(),
+        );
+        let _ = bt_set_prop_sync(
+            &conn,
+            &adapter,
+            "org.bluez.Adapter1",
+            "Pairable",
+            true.to_variant(),
+        );
+        let _ = bt_set_prop_sync(
+            &conn,
+            &adapter,
+            "org.bluez.Adapter1",
+            "Discoverable",
+            discoverable.to_variant(),
+        );
+    } else {
+        let _ = run_cmd("bluetoothctl", &["pairable", "on"]);
+        let _ = run_cmd(
+            "bluetoothctl",
+            &["discoverable", if discoverable { "on" } else { "off" }],
+        );
+    }
+}
+
+fn bt_is_discoverable() -> bool {
+    if let Some(conn) = bt_system_bus() {
+        let (adapter, _) = bt_find_adapter_and_device(&conn, "");
+        return bt_get_bool_prop(&conn, &adapter, "org.bluez.Adapter1", "Discoverable");
+    }
+    run_cmd("bluetoothctl", &["show"])
+        .map(|s| s.contains("Discoverable: yes"))
+        .unwrap_or(false)
+}
+
+fn format_bt_error(mac: &str, err: &str) -> String {
+    let low = err.to_ascii_lowercase();
+    if low.contains("br-connection-key-missing")
+        || low.contains("authenticationfailed")
+        || low.contains("authenticationrejected")
+    {
+        return tr(
+            "Bluetooth key mismatch — remove this device on both PC and phone, then pair again",
+        )
+        .to_string();
+    }
+    if low.contains("authenticationcanceled") {
+        return tr("Pairing was canceled").to_string();
+    }
+    if low.contains("br-connection-page-timeout") {
+        return tr("Device is out of range or Bluetooth is off").to_string();
+    }
+    format!("Failed to connect {mac}: {err}")
+}
+
+fn run_bt_pair_and_connect(mac: &str) -> Result<String, String> {
+    bt_ensure_adapter_ready(Some(true));
+
+    if let Some(conn) = bt_system_bus() {
+        let (_, dev_path) = bt_find_adapter_and_device(&conn, mac);
+        if !bt_get_bool_prop(&conn, &dev_path, "org.bluez.Device1", "Paired")
+            && let Err(err) = bt_call_device_method(&conn, &dev_path, "Pair", 60_000)
+            && !err.contains("AlreadyExists")
+        {
+            return Err(format_bt_error(mac, &err));
+        }
+        let _ = bt_set_prop_sync(
+            &conn,
+            &dev_path,
+            "org.bluez.Device1",
+            "Trusted",
+            true.to_variant(),
+        );
+        thread::sleep(Duration::from_millis(250));
+        if bt_get_bool_prop(&conn, &dev_path, "org.bluez.Device1", "Connected") {
+            return Ok(format!("Connected to {mac}"));
+        }
+        return bt_call_device_method(&conn, &dev_path, "Connect", 25_000)
+            .map(|_| format!("Connected to {mac}"))
+            .map_err(|e| format_bt_error(mac, &e));
+    }
+
+    run_cmd_status("bluetoothctl", &["pair", mac]).map_err(|e| format_bt_error(mac, &e))?;
+    let _ = run_cmd("bluetoothctl", &["trust", mac]);
     run_cmd_status("bluetoothctl", &["connect", mac])
         .map(|_| format!("Connected to {mac}"))
-        .map_err(|e| format!("Failed to connect {mac}: {e}"))
+        .map_err(|e| format_bt_error(mac, &e))
+}
+
+fn bt_connect_paired(mac: &str) -> Result<String, String> {
+    bt_ensure_adapter_ready(None);
+    if let Some(conn) = bt_system_bus() {
+        let (_, dev_path) = bt_find_adapter_and_device(&conn, mac);
+        let _ = bt_set_prop_sync(
+            &conn,
+            &dev_path,
+            "org.bluez.Device1",
+            "Trusted",
+            true.to_variant(),
+        );
+        if bt_get_bool_prop(&conn, &dev_path, "org.bluez.Device1", "Connected") {
+            return Ok(format!("Connected to {mac}"));
+        }
+        return bt_call_device_method(&conn, &dev_path, "Connect", 25_000)
+            .map(|_| format!("Connected to {mac}"))
+            .map_err(|e| format_bt_error(mac, &e));
+    }
+    let _ = run_cmd("bluetoothctl", &["trust", mac]);
+    run_cmd_status("bluetoothctl", &["connect", mac])
+        .map(|_| format!("Connected to {mac}"))
+        .map_err(|e| format_bt_error(mac, &e))
+}
+
+fn bt_remove_device(mac: &str) -> Result<String, String> {
+    if let Some(conn) = bt_system_bus() {
+        let (adapter, dev_path) = bt_find_adapter_and_device(&conn, mac);
+        if let Ok(op) = ObjectPath::try_from(dev_path.as_str())
+            && conn
+                .call_sync(
+                    Some("org.bluez"),
+                    &adapter,
+                    "org.bluez.Adapter1",
+                    "RemoveDevice",
+                    Some(&(op,).to_variant()),
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    5000,
+                    gio::Cancellable::NONE,
+                )
+                .is_ok()
+        {
+            return Ok(format!("Removed {mac}"));
+        }
+    }
+    run_cmd_status("bluetoothctl", &["remove", mac]).map(|_| format!("Removed {mac}"))
 }
 
 fn list_bt_devices() -> Vec<BtDevice> {
@@ -654,6 +945,9 @@ pub fn build_bluetooth_panel() -> GtkBox {
     let powered = run_cmd("bluetoothctl", &["show"])
         .map(|s| s.contains("Powered: yes"))
         .unwrap_or(false);
+    if powered {
+        bt_set_adapter_discoverable(true);
+    }
     let bt_sw = Switch::new();
     bt_sw.set_active(powered);
     bt_sw.set_valign(Align::Center);
@@ -663,8 +957,20 @@ pub fn build_bluetooth_panel() -> GtkBox {
     hdr.append(&bt_sw);
     page.append(&hdr);
 
+    let vis_sw = Switch::new();
+    vis_sw.set_active(powered && bt_is_discoverable());
+    vis_sw.set_sensitive(powered);
+    vis_sw.set_valign(Align::Center);
+    let vis_card = make_card(vec![make_row_with_widget(
+        "Visible to other devices",
+        Some("Allow nearby phones and PCs to find this computer"),
+        &vis_sw,
+    )]);
+    page.append(&vis_card);
+
     let list_card = GtkBox::new(Orientation::Vertical, 0);
     list_card.add_css_class("eon-card");
+    list_card.set_margin_top(12);
     page.append(&list_card);
 
     let status_lbl = Label::new(None);
@@ -676,16 +982,19 @@ pub fn build_bluetooth_panel() -> GtkBox {
 
     let refresh_bt: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let refresh_ref = Rc::clone(&refresh_bt);
+    let last_devices: Rc<RefCell<Vec<BtDevice>>> = Rc::new(RefCell::new(Vec::new()));
+    let last_devices_build = Rc::clone(&last_devices);
 
     let build_list = {
         let list_card = list_card.clone();
         let refresh_ref = Rc::clone(&refresh_ref);
         let status_lbl = status_lbl.clone();
         move || {
+            let devs = list_bt_devices();
+            *last_devices_build.borrow_mut() = devs.clone();
             while let Some(c) = list_card.first_child() {
                 list_card.remove(&c);
             }
-            let devs = list_bt_devices();
             if devs.is_empty() {
                 let lbl = Label::new(Some(tr("No paired or nearby Bluetooth devices")));
                 lbl.add_css_class("eon-row-sub");
@@ -770,14 +1079,16 @@ pub fn build_bluetooth_panel() -> GtkBox {
                         });
                     } else if paired {
                         spawn_bt_action(b, &st_c, "Connecting…", &rr, move || {
-                            let _ = run_cmd("bluetoothctl", &["trust", &mac_w]);
-                            run_cmd_status("bluetoothctl", &["connect", &mac_w])
-                                .map(|_| format!("Connected to {mac_w}"))
+                            bt_connect_paired(&mac_w)
                         });
                     } else {
-                        spawn_bt_action(b, &st_c, "Pairing…", &rr, move || {
-                            run_bt_pair_and_connect(&mac_w)
-                        });
+                        spawn_bt_action(
+                            b,
+                            &st_c,
+                            "Confirm the 6-digit PIN on both PC and phone…",
+                            &rr,
+                            move || run_bt_pair_and_connect(&mac_w),
+                        );
                     }
                 });
                 actions.append(&btn);
@@ -791,8 +1102,7 @@ pub fn build_bluetooth_panel() -> GtkBox {
                     rm_btn.connect_clicked(move |b| {
                         let mac_w = mac_rm.clone();
                         spawn_bt_action(b, &st_rm, "Removing…", &rr_rm, move || {
-                            run_cmd_status("bluetoothctl", &["remove", &mac_w])
-                                .map(|_| format!("Removed {mac_w}"))
+                            bt_remove_device(&mac_w)
                         });
                     });
                     actions.append(&rm_btn);
@@ -808,14 +1118,27 @@ pub fn build_bluetooth_panel() -> GtkBox {
 
     {
         let rr = Rc::clone(&refresh_bt);
+        let vis_c = vis_sw.clone();
         bt_sw.connect_state_set(move |_, active| {
-            let _ = run_cmd("bluetoothctl", &["power", if active { "on" } else { "off" }]);
+            if active {
+                bt_ensure_adapter_ready(Some(true));
+                vis_c.set_sensitive(true);
+                vis_c.set_active(true);
+            } else {
+                let _ = run_cmd("bluetoothctl", &["power", "off"]);
+                vis_c.set_active(false);
+                vis_c.set_sensitive(false);
+            }
             if let Some(f) = rr.borrow().as_ref() {
                 f();
             }
             glib::Propagation::Proceed
         });
     }
+    vis_sw.connect_state_set(move |_, active| {
+        bt_set_adapter_discoverable(active);
+        glib::Propagation::Proceed
+    });
     {
         let rr = Rc::clone(&refresh_bt);
         scan_btn.connect_clicked(move |b| {
@@ -844,6 +1167,25 @@ pub fn build_bluetooth_panel() -> GtkBox {
     if let Some(f) = refresh_bt.borrow().as_ref() {
         f();
     }
+
+    // Live refresh so phone-initiated pairings and connection flips appear automatically.
+    let page_weak = page.downgrade();
+    let rr_poll = Rc::clone(&refresh_bt);
+    let last_poll = Rc::clone(&last_devices);
+    glib::timeout_add_seconds_local(3, move || {
+        let Some(p) = page_weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if p.is_mapped() {
+            let devs = list_bt_devices();
+            if devs != *last_poll.borrow()
+                && let Some(f) = rr_poll.borrow().as_ref()
+            {
+                f();
+            }
+        }
+        glib::ControlFlow::Continue
+    });
 
     page
 }

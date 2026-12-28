@@ -259,6 +259,12 @@ fn tr_uk(s: &str) -> &str {
         "Pairing…" => "Спарювання…",
         "Connecting…" => "Підключення…",
         "Removing…" => "Видалення…",
+        "Visible to other devices" => "Видимість для інших пристроїв",
+        "Allow nearby phones and PCs to find this computer" => "Дозволити телефонам і ПК поблизу знаходити цей комп’ютер",
+        "Bluetooth key mismatch — remove this device on both PC and phone, then pair again" => "Ключ Bluetooth не збігається — видаліть цей пристрій на ПК і на телефоні та створіть пару знову",
+        "Pairing was canceled" => "Створення пари скасовано",
+        "Device is out of range or Bluetooth is off" => "Пристрій поза зоною дії або Bluetooth вимкнено",
+        "Confirm the 6-digit PIN on both PC and phone…" => "Підтвердьте 6-значний PIN на ПК і на телефоні…",
         "Sync Contacts" => "Синхронізувати контакти",
 
         // Printing (CUPS)

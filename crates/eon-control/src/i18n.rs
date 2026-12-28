@@ -442,6 +442,14 @@ fn tr_uk(s: &str) -> &str {
         "Answer on Laptop (Bluetooth HFP)" => "Відповісти на ноутбуці (Bluetooth HFP)",
         "Answer on Phone" => "Відповісти на телефоні",
         "Decline / Hang Up" => "Відхилити / завершити",
+        "Bluetooth Pairing" => "Створення пари Bluetooth",
+        "Confirm that this code matches the one shown on your device" => "Підтвердьте, що цей код збігається з кодом на вашому пристрої",
+        "Allow Bluetooth pairing with this device?" => "Дозволити створення пари Bluetooth із цим пристроєм?",
+        "Enter the PIN code for this device" => "Введіть PIN-код для цього пристрою",
+        "Type this code on your Bluetooth device" => "Введіть цей код на вашому пристрої Bluetooth",
+        "Pair" => "Спарити",
+        "Cancel" => "Скасувати",
+        "Close" => "Закрити",
         _ => s,
     }
 }

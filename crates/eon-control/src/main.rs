@@ -2,6 +2,7 @@
 //! Stays resident via `app.hold()` and listens on `$XDG_RUNTIME_DIR/eon-control.sock`.
 
 mod banner;
+mod bt_agent;
 mod i18n;
 mod mpris;
 mod notif_dbus;
@@ -1264,6 +1265,7 @@ fn build_ui(app: &adw::Application) {
     }
     let cc = ControlApp::new(app);
     let top_banner = banner::TopBanner::new(app);
+    bt_agent::start_bt_agent(app);
 
     // Register native org.freedesktop.Notifications D-Bus service so ALL system & app
     // notifications smoothly slide out on Layer::Overlay above maximized/fullscreen windows.
@@ -1293,7 +1295,9 @@ fn build_ui(app: &adw::Application) {
 
     let cc_ipc = cc.clone();
     let banner_ipc = top_banner.clone();
+    let app_bt = app.clone();
     ipc::listen(ipc::SOCK_CONTROL, move |msg| match msg.as_str() {
+        "bt-agent:test-ui" => bt_agent::show_test_dialog(&app_bt),
         "toggle" => {
             if !cc_ipc.is_open() {
                 banner_ipc.retract_message_only();
