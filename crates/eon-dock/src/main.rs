@@ -28,7 +28,9 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
 use libadwaita::prelude::AdwApplicationWindowExt;
 
-use dock_ring::{DockRingKind, DockRingOverlay, RING_SLOT_SIZE, TileMask};
+use dock_ring::{
+    DockRingKind, DockRingOverlay, RING_SLOT_SIZE, TileMask, WorkspaceRingOverlay,
+};
 use ring::{OsdKind, TelemetryRingWidget};
 
 const APP_ID: &str = "org.eonos.Dock";
@@ -54,7 +56,7 @@ fn toggle_expo_signal() {
                 continue;
             }
             if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm"))
-                && comm.trim() == "eon-frame"
+                && matches!(comm.trim(), "eon-frame" | "labwc")
             {
                 let _ = std::process::Command::new("kill")
                     .args(["-USR2", &pid_str])
@@ -66,12 +68,30 @@ fn toggle_expo_signal() {
             }
         }
     }
-    let _ = std::process::Command::new("pkill")
+    if !std::process::Command::new("pkill")
         .args(["-USR2", "-x", "eon-frame"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        let _ = std::process::Command::new("pkill")
+            .args(["-USR2", "-x", "labwc"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+fn read_workspace_state() -> Option<(u8, u64)> {
+    let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    let text = fs::read_to_string(Path::new(&runtime).join("eon-workspace.state")).ok()?;
+    let mut parts = text.split_whitespace();
+    let idx = parts.next()?.parse::<u8>().ok()?;
+    let seq = parts.next()?.parse::<u64>().ok()?;
+    Some((idx, seq))
 }
 
 fn ambience_blur_path() -> Option<PathBuf> {
@@ -1205,8 +1225,46 @@ fn build_ui(app: &adw::Application) {
         toggle_expo_signal();
     });
     launcher.add_controller(launcher_rclick);
-    launcher_wrap.append(&launcher);
+    let launcher_ws_ring = WorkspaceRingOverlay::new();
+    let launcher_overlay = Overlay::new();
+    launcher_overlay.set_size_request(RING_SLOT_SIZE, RING_SLOT_SIZE);
+    launcher_overlay.set_halign(Align::Center);
+    launcher_overlay.set_valign(Align::Center);
+    launcher_overlay.set_child(Some(&launcher));
+    launcher_overlay.add_overlay(launcher_ws_ring.widget());
+    launcher_wrap.append(&launcher_overlay);
     root.append(&launcher_wrap);
+
+    // Watch `$XDG_RUNTIME_DIR/eon-workspace.state` to flash the 2x2 ring segment on workspace switches.
+    {
+        let ws_ring_poll = launcher_ws_ring.clone();
+        let ws_path = std::env::var("XDG_RUNTIME_DIR")
+            .ok()
+            .map(|r| PathBuf::from(r).join("eon-workspace.state"));
+        let init_seq = read_workspace_state().map(|(_, seq)| seq).unwrap_or(0);
+        let init_mtime = ws_path
+            .as_ref()
+            .and_then(|p| fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok());
+        let last_ws_seq = Rc::new(Cell::new(init_seq));
+        let last_ws_mtime = Rc::new(Cell::new(init_mtime));
+        glib::timeout_add_local(Duration::from_millis(80), move || {
+            let cur_mtime = ws_path
+                .as_ref()
+                .and_then(|p| fs::metadata(p).ok())
+                .and_then(|m| m.modified().ok());
+            if cur_mtime != last_ws_mtime.get() {
+                last_ws_mtime.set(cur_mtime);
+                if let Some((idx, seq)) = read_workspace_state()
+                    && seq > last_ws_seq.get()
+                {
+                    last_ws_seq.set(seq);
+                    ws_ring_poll.flash_workspace(idx);
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
 
     // Listen for state updates from `eon-control` and `eon-drawer`.
     let ring_ipc = ring.clone();
@@ -1218,6 +1276,7 @@ fn build_ui(app: &adw::Application) {
     let hidden_ipc = Rc::clone(&dock_hidden);
     let amb_ipc = ambience_bg.clone();
     let shell_ipc = dock_shell.clone();
+    let ws_ring_ipc = launcher_ws_ring.clone();
     ipc::listen(ipc::SOCK_DOCK, move |msg| match msg.as_str() {
         "ambience:reload" => amb_ipc.queue_draw(),
         "dock:solid:1" => shell_ipc.add_css_class("is-solid"),
@@ -1253,6 +1312,14 @@ fn build_ui(app: &adw::Application) {
         other if other.starts_with("app:activate:") => {
             if let Some(target) = other.strip_prefix("app:activate:") {
                 apps_ipc.activate_or_launch(target);
+            }
+        }
+        other if other.starts_with("workspace:") => {
+            if let Some(idx) = other
+                .strip_prefix("workspace:")
+                .and_then(|s| s.trim().parse::<u8>().ok())
+            {
+                ws_ring_ipc.flash_workspace(idx);
             }
         }
         other if other.starts_with("layout:") => {

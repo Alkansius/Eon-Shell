@@ -3,11 +3,13 @@
 //! split-screen (180-degree half-arc), and corner-snapped (90-degree quarter-arc)
 //! rings with zero layout jitter.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gtk4::cairo::{Antialias, Context, LineCap};
+use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{Align, DrawingArea};
 
@@ -243,5 +245,168 @@ fn draw_dock_ring(cr: &Context, width: f64, height: f64, kind: DockRingKind) {
                 let _ = cr.stroke();
             }
         }
+    }
+}
+
+/// Maps 1-based workspace index (1..=4 in the 2x2 grid) to its dock ring quadrant:
+/// 1 = Top-Left, 2 = Top-Right, 3 = Bottom-Left, 4 = Bottom-Right.
+pub fn workspace_quadrant(ws_index: u8) -> TileMask {
+    match ws_index {
+        1 => TileMask::TOP_LEFT,
+        2 => TileMask::TOP_RIGHT,
+        3 => TileMask::BOTTOM_LEFT,
+        4 => TileMask::BOTTOM_RIGHT,
+        _ => TileMask::EMPTY,
+    }
+}
+
+const WS_RING_HOLD_MS: u128 = 2200;
+const WS_RING_FADE_MS: u128 = 400;
+const WS_RING_TOTAL_MS: u128 = WS_RING_HOLD_MS + WS_RING_FADE_MS;
+
+/// Temporary (2.6s) 4-quadrant ring overlay on the Applications Menu button
+/// highlighting whichever workspace in the 2x2 grid the user switched to.
+#[derive(Clone)]
+pub struct WorkspaceRingOverlay {
+    area: DrawingArea,
+    active_mask: Rc<Cell<TileMask>>,
+    alpha: Rc<Cell<f64>>,
+    shown_at: Rc<Cell<Option<Instant>>>,
+    anim_source: Rc<RefCell<Option<glib::SourceId>>>,
+}
+
+impl WorkspaceRingOverlay {
+    pub fn new() -> Self {
+        let active_mask = Rc::new(Cell::new(TileMask::EMPTY));
+        let alpha = Rc::new(Cell::new(0.0));
+        let shown_at = Rc::new(Cell::new(None));
+        let anim_source = Rc::new(RefCell::new(None));
+
+        let area = DrawingArea::builder()
+            .content_width(RING_SLOT_SIZE)
+            .content_height(RING_SLOT_SIZE)
+            .halign(Align::Center)
+            .valign(Align::Center)
+            .can_target(false)
+            .build();
+
+        let mask_draw = Rc::clone(&active_mask);
+        let alpha_draw = Rc::clone(&alpha);
+        area.set_draw_func(move |_, cr, w, h| {
+            draw_workspace_ring(cr, w as f64, h as f64, mask_draw.get(), alpha_draw.get());
+        });
+
+        Self {
+            area,
+            active_mask,
+            alpha,
+            shown_at,
+            anim_source,
+        }
+    }
+
+    pub fn widget(&self) -> &DrawingArea {
+        &self.area
+    }
+
+    pub fn flash_workspace(&self, ws_index: u8) {
+        let mask = workspace_quadrant(ws_index);
+        if mask.is_empty() {
+            return;
+        }
+        if let Some(id) = self.anim_source.borrow_mut().take() {
+            id.remove();
+        }
+        self.active_mask.set(mask);
+        self.alpha.set(1.0);
+        self.shown_at.set(Some(Instant::now()));
+        self.area.queue_draw();
+
+        let alpha_c = Rc::clone(&self.alpha);
+        let shown_c = Rc::clone(&self.shown_at);
+        let src_c = Rc::clone(&self.anim_source);
+        let area_c = self.area.clone();
+        let id = glib::timeout_add_local(Duration::from_millis(16), move || {
+            let Some(start) = shown_c.get() else {
+                src_c.borrow_mut().take();
+                return glib::ControlFlow::Break;
+            };
+            let elapsed = start.elapsed().as_millis();
+            if elapsed < WS_RING_HOLD_MS {
+                return glib::ControlFlow::Continue;
+            }
+            if elapsed >= WS_RING_TOTAL_MS {
+                alpha_c.set(0.0);
+                shown_c.set(None);
+                src_c.borrow_mut().take();
+                area_c.queue_draw();
+                return glib::ControlFlow::Break;
+            }
+            let t = ((elapsed - WS_RING_HOLD_MS) as f64 / WS_RING_FADE_MS as f64).clamp(0.0, 1.0);
+            let inv = 1.0 - t;
+            alpha_c.set(inv * inv * inv);
+            area_c.queue_draw();
+            glib::ControlFlow::Continue
+        });
+        *self.anim_source.borrow_mut() = Some(id);
+    }
+}
+
+fn draw_workspace_ring(cr: &Context, width: f64, height: f64, mask: TileMask, alpha: f64) {
+    if alpha <= 0.005 || mask.is_empty() {
+        return;
+    }
+    let accent = eon_core::accent::current_accent();
+    let (ar, ag, ab) = accent.rgb;
+    let (br, bg, bb) = accent.bright_rgb;
+
+    cr.set_antialias(Antialias::Best);
+    let cx = width * 0.5;
+    let cy = height * 0.5;
+    let r = (width.min(height) * 0.5 - 2.6).max(4.0);
+    let pad = 0.11;
+
+    cr.set_dash(&[], 0.0);
+    cr.set_line_cap(LineCap::Round);
+
+    // Subtle 4-quadrant track showing the 2x2 workspace layout.
+    cr.set_line_width(1.4);
+    cr.set_source_rgba(ar, ag, ab, 0.22 * alpha);
+    for q in 0..4 {
+        let a0 = -PI * 0.5 + (q as f64) * (PI * 0.5) + pad;
+        let a1 = -PI * 0.5 + ((q + 1) as f64) * (PI * 0.5) - pad;
+        cr.new_path();
+        cr.arc(cx, cy, r, a0, a1);
+        let _ = cr.stroke();
+    }
+
+    // Glowing active workspace quadrant.
+    for (a0, a1) in merged_quadrant_arcs(mask, pad) {
+        cr.new_path();
+        cr.arc(cx, cy, r, a0, a1);
+        cr.set_line_width(5.4);
+        cr.set_source_rgba(ar, ag, ab, 0.44 * alpha);
+        let _ = cr.stroke();
+
+        cr.new_path();
+        cr.arc(cx, cy, r, a0, a1);
+        cr.set_line_width(2.4);
+        cr.set_source_rgba(br, bg, bb, 0.98 * alpha);
+        let _ = cr.stroke();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_workspaces_to_2x2_quadrants() {
+        assert_eq!(workspace_quadrant(1), TileMask::TOP_LEFT);
+        assert_eq!(workspace_quadrant(2), TileMask::TOP_RIGHT);
+        assert_eq!(workspace_quadrant(3), TileMask::BOTTOM_LEFT);
+        assert_eq!(workspace_quadrant(4), TileMask::BOTTOM_RIGHT);
+        assert_eq!(workspace_quadrant(0), TileMask::EMPTY);
+        assert_eq!(workspace_quadrant(5), TileMask::EMPTY);
     }
 }

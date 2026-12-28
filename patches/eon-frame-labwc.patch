@@ -12,7 +12,7 @@ index 20ea3c6..1489903 100644
  void xdg_server_decoration_finish(void);
 diff --git a/include/expo.h b/include/expo.h
 new file mode 100644
-index 0000000..c7ac5b0
+index 0000000..ebf121c
 --- /dev/null
 +++ b/include/expo.h
 @@ -0,0 +1,28 @@
@@ -41,7 +41,7 @@ index 0000000..c7ac5b0
 +void expo_handle_motion(double lx, double ly);
 +void expo_handle_button_press(uint32_t button, double lx, double ly);
 +void expo_handle_button_release(uint32_t button, double lx, double ly);
-+void expo_handle_swipe_direction(double dx, double dy);
++void expo_handle_swipe(uint32_t fingers, double dx, double dy);
 +
 +#endif /* LABWC_EXPO_H */
 diff --git a/include/labwc.h b/include/labwc.h
@@ -166,6 +166,18 @@ index 3dabf3b..db46d91 100644
  
  void view_init(struct view *view);
  void view_destroy(struct view *view);
+diff --git a/include/workspaces.h b/include/workspaces.h
+index 3a5c6d0..2ae6da1 100644
+--- a/include/workspaces.h
++++ b/include/workspaces.h
+@@ -26,6 +26,7 @@ void workspaces_destroy(void);
+ void workspaces_osd_hide(struct seat *seat);
+ struct workspace *workspaces_find(struct workspace *anchor, const char *name,
+ 	bool wrap);
++void workspaces_notify_state(struct workspace *ws, bool increment_seq);
+ void workspaces_reconfigure(void);
+ 
+ #endif /* LABWC_WORKSPACES_H */
 diff --git a/src/action.c b/src/action.c
 index aaa54be..35930a8 100644
 --- a/src/action.c
@@ -300,10 +312,10 @@ index ba0946a..8cae5eb 100644
  			case LAB_NODE_TITLEBAR:
 diff --git a/src/expo.c b/src/expo.c
 new file mode 100644
-index 0000000..f89b3a2
+index 0000000..2b8d56f
 --- /dev/null
 +++ b/src/expo.c
-@@ -0,0 +1,1672 @@
+@@ -0,0 +1,1715 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +#include "expo.h"
@@ -1128,6 +1140,28 @@ index 0000000..f89b3a2
 +	}
 +}
 +
++static struct wlr_fbox
++usable_wallpaper_source_box(int buf_w, int buf_h,
++		const struct wlr_box *output_box, const struct wlr_box *usable)
++{
++	struct wlr_fbox full = cover_source_box(
++		buf_w, buf_h, output_box->width, output_box->height);
++	if (output_box->width <= 0 || output_box->height <= 0) {
++		return full;
++	}
++	double fx0 = (double)(usable->x - output_box->x) / (double)output_box->width;
++	double fy0 = (double)(usable->y - output_box->y) / (double)output_box->height;
++	double fw = (double)usable->width / (double)output_box->width;
++	double fh = (double)usable->height / (double)output_box->height;
++	struct wlr_fbox out = {
++		.x = full.x + full.width * fx0,
++		.y = full.y + full.height * fy0,
++		.width = full.width * fw,
++		.height = full.height * fh,
++	};
++	return out;
++}
++
 +static void
 +layout_expo_output(struct expo_output *eo, double scale,
 +		double origin_x, double origin_y, bool show_chrome)
@@ -1139,8 +1173,8 @@ index 0000000..f89b3a2
 +	const double tile_h_f = (double)H * scale;
 +	struct wlr_fbox wp_src = {0};
 +	if (expo.wp_buf) {
-+		wp_src = cover_source_box(expo.wp_buf->base.width,
-+			expo.wp_buf->base.height, W, H);
++		wp_src = usable_wallpaper_source_box(expo.wp_buf->base.width,
++			expo.wp_buf->base.height, &eo->output_box, &eo->usable);
 +	}
 +
 +	struct wlr_box tile_boxes[EXPO_MAX_TILES];
@@ -1371,12 +1405,6 @@ index 0000000..f89b3a2
 +	expo.hover_ws = NULL;
 +	expo.target_ws = NULL;
 +
-+	destroy_expo_outputs();
-+
-+	if (is_grid) {
-+		write_expo_state(false);
-+	}
-+
 +	if (was_modal) {
 +		seat_focus_override_end(&server.seat,
 +			/*restore_focus*/ !switch_to || switch_to == orig);
@@ -1385,6 +1413,12 @@ index 0000000..f89b3a2
 +	if (switch_to && workspace_is_alive(switch_to)
 +			&& switch_to != server.workspaces.current) {
 +		workspaces_switch_to(switch_to, /*update_focus*/ true);
++	}
++
++	destroy_expo_outputs();
++
++	if (is_grid) {
++		write_expo_state(false);
 +	}
 +
 +	cursor_update_focus();
@@ -1715,6 +1749,7 @@ index 0000000..f89b3a2
 +	expo.anim_duration_ms = EXPO_SLIDE_DURATION_MS;
 +	expo.anim_from = 0.0;
 +	expo.anim_to = 1.0;
++	workspaces_notify_state(target, true);
 +	layout_all_outputs();
 +	start_timer();
 +}
@@ -1925,24 +1960,44 @@ index 0000000..f89b3a2
 +}
 +
 +void
-+expo_handle_swipe_direction(double dx, double dy)
++expo_handle_swipe(uint32_t fingers, double dx, double dy)
 +{
 +	if (server.session_lock_manager && server.session_lock_manager->locked) {
 +		return;
 +	}
-+	if (fabs(dy) >= fabs(dx)) {
-+		if (dy < 0.0) {
-+			/* 3-finger swipe UP: open 2x2 workspace grid */
-+			if (!expo_is_grid_open()) {
-+				expo_open();
++	if (fingers == 4) {
++		if (expo_is_grid_open()) {
++			if (fabs(dy) >= fabs(dx) && dy > 0.0) {
++				expo_close_selected();
 +			}
 +		} else {
-+			/* 3-finger swipe DOWN: close Expo if open, else move down in 2x2 grid */
++			expo_open();
++		}
++		return;
++	}
++	if (fingers != 3) {
++		return;
++	}
++
++	if (fabs(dy) >= fabs(dx)) {
++		if (dy < 0.0) {
++			/* 3 fingers UP -> natural canvas pan down */
 +			if (expo_is_grid_open()) {
-+				expo_close_selected();
++				move_selection_dir(0, 1);
 +			} else {
 +				struct workspace *target = workspaces_find(
 +					server.workspaces.current, "down", /*wrap*/ false);
++				if (target) {
++					expo_switch_to(target);
++				}
++			}
++		} else {
++			/* 3 fingers DOWN -> natural canvas pan up */
++			if (expo_is_grid_open()) {
++				move_selection_dir(0, -1);
++			} else {
++				struct workspace *target = workspaces_find(
++					server.workspaces.current, "up", /*wrap*/ false);
 +				if (target) {
 +					expo_switch_to(target);
 +				}
@@ -2145,7 +2200,7 @@ index 34fb4c5..67bf11a 100644
  	if (server.input_mode != LAB_INPUT_STATE_PASSTHROUGH) {
  		return notify;
 diff --git a/src/input/gestures.c b/src/input/gestures.c
-index 6b488ed..52cd496 100644
+index 6b488ed..e6eaf76 100644
 --- a/src/input/gestures.c
 +++ b/src/input/gestures.c
 @@ -1,11 +1,21 @@
@@ -2174,10 +2229,10 @@ index 6b488ed..52cd496 100644
  	idle_manager_notify_activity(seat->wlr_seat);
  	cursor_set_visible(seat, /* visible */ true);
  
-+	if (event->fingers == 3) {
++	if (event->fingers == 3 || event->fingers == 4) {
 +		eon_swipe.active = true;
 +		eon_swipe.triggered = false;
-+		eon_swipe.fingers = 3;
++		eon_swipe.fingers = event->fingers;
 +		eon_swipe.dx = 0.0;
 +		eon_swipe.dy = 0.0;
 +		return;
@@ -2190,12 +2245,12 @@ index 6b488ed..52cd496 100644
  	idle_manager_notify_activity(seat->wlr_seat);
  	cursor_set_visible(seat, /* visible */ true);
  
-+	if (eon_swipe.active && eon_swipe.fingers == 3) {
++	if (eon_swipe.active && (eon_swipe.fingers == 3 || eon_swipe.fingers == 4)) {
 +		eon_swipe.dx += event->dx;
 +		eon_swipe.dy += event->dy;
 +		if (!eon_swipe.triggered && hypot(eon_swipe.dx, eon_swipe.dy) >= 52.0) {
 +			eon_swipe.triggered = true;
-+			expo_handle_swipe_direction(eon_swipe.dx, eon_swipe.dy);
++			expo_handle_swipe(eon_swipe.fingers, eon_swipe.dx, eon_swipe.dy);
 +		}
 +		return;
 +	}
@@ -2209,7 +2264,7 @@ index 6b488ed..52cd496 100644
 +	if (eon_swipe.active) {
 +		if (!event->cancelled && !eon_swipe.triggered
 +				&& hypot(eon_swipe.dx, eon_swipe.dy) >= 24.0) {
-+			expo_handle_swipe_direction(eon_swipe.dx, eon_swipe.dy);
++			expo_handle_swipe(eon_swipe.fingers, eon_swipe.dx, eon_swipe.dy);
 +		}
 +		eon_swipe.active = false;
 +		eon_swipe.triggered = false;
@@ -4333,10 +4388,95 @@ index f24a9b9..caea7d8 100644
  	/*
  	 * Destroy the view's scene tree. View methods assume this is non-NULL,
 diff --git a/src/workspaces.c b/src/workspaces.c
-index 42f2c2e..9e5dc2a 100644
+index 42f2c2e..c185b68 100644
 --- a/src/workspaces.c
 +++ b/src/workspaces.c
-@@ -538,6 +538,59 @@ workspaces_osd_hide(struct seat *seat)
+@@ -5,6 +5,8 @@
+ #include <cairo.h>
+ #include <pango/pangocairo.h>
+ #include <errno.h>
++#include <stdint.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <strings.h>
+@@ -27,6 +29,59 @@
+ 
+ #define EXT_WORKSPACES_VERSION 1
+ 
++static uint64_t eon_ws_seq = 0;
++static struct workspace *eon_ws_last_notified = NULL;
++
++void
++workspaces_notify_state(struct workspace *ws, bool increment_seq)
++{
++	if (!ws) {
++		return;
++	}
++	int idx = 1;
++	struct workspace *it;
++	bool found = false;
++	wl_list_for_each(it, &server.workspaces.all, link) {
++		if (it == ws) {
++			found = true;
++			break;
++		}
++		idx++;
++	}
++	if (!found) {
++		return;
++	}
++	if (increment_seq) {
++		if (ws != eon_ws_last_notified) {
++			eon_ws_seq++;
++			eon_ws_last_notified = ws;
++		}
++	} else {
++		eon_ws_seq = 0;
++		eon_ws_last_notified = ws;
++	}
++
++	const char *runtime = getenv("XDG_RUNTIME_DIR");
++	if (!runtime || !*runtime) {
++		return;
++	}
++	char tmp_path[512];
++	char dst_path[512];
++	if (snprintf(tmp_path, sizeof(tmp_path), "%s/eon-workspace.state.tmp", runtime)
++			>= (int)sizeof(tmp_path)
++			|| snprintf(dst_path, sizeof(dst_path), "%s/eon-workspace.state", runtime)
++			>= (int)sizeof(dst_path)) {
++		return;
++	}
++	FILE *fp = fopen(tmp_path, "w");
++	if (!fp) {
++		return;
++	}
++	fprintf(fp, "%d %llu\n", idx, (unsigned long long)eon_ws_seq);
++	fclose(fp);
++	rename(tmp_path, dst_path);
++}
++
+ /* Internal helpers */
+ static size_t
+ parse_workspace_index(const char *name)
+@@ -424,6 +479,7 @@ workspaces_init(void)
+ 	server.workspaces.current = initial;
+ 	wlr_scene_node_set_enabled(&initial->tree->node, true);
+ 	wlr_ext_workspace_handle_v1_set_active(initial->ext_workspace, true);
++	workspaces_notify_state(initial, false);
+ }
+ 
+ /*
+@@ -484,6 +540,7 @@ workspaces_switch_to(struct workspace *target, bool update_focus)
+ 
+ 	/* Make sure new views will spawn on the new workspace */
+ 	server.workspaces.current = target;
++	workspaces_notify_state(target, true);
+ 
+ 	struct view *grabbed_view = server.grabbed_view;
+ 	if (grabbed_view && !server.seat.drag.active) {
+@@ -538,6 +595,59 @@ workspaces_osd_hide(struct seat *seat)
  	cursor_update_focus();
  }
  
@@ -4396,7 +4536,7 @@ index 42f2c2e..9e5dc2a 100644
  struct workspace *
  workspaces_find(struct workspace *anchor, const char *name, bool wrap)
  {
-@@ -546,15 +599,26 @@ workspaces_find(struct workspace *anchor, const char *name, bool wrap)
+@@ -546,15 +656,26 @@ workspaces_find(struct workspace *anchor, const char *name, bool wrap)
  		return NULL;
  	}
  	struct wl_list *workspaces = &server.workspaces.all;

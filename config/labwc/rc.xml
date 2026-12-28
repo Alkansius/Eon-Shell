@@ -84,7 +84,7 @@
       <action name="PreviousWindow" />
     </keybind>
     <keybind key="W-s">
-      <action name="ToggleExpo" />
+      <action name="Execute" command="sh -c 'pkill -USR2 -x eon-frame 2&gt;/dev/null || pkill -USR2 -x labwc 2&gt;/dev/null || true'" />
     </keybind>
     <keybind key="C-Left">
       <action name="GoToDesktop" to="left" wrap="no" />
