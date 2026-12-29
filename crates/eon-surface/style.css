@@ -73,12 +73,16 @@ button.eon-desktop-drive:active .eon-desktop-drive-badge {
     text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
 }
 
+.eon-desktop-canvas {
+    background-color: transparent;
+}
+
 .eon-desktop-items-grid {
     background-color: transparent;
     padding: 0;
 }
 
-button.eon-desktop-item {
+.eon-desktop-item {
     min-width: 86px;
     padding: 6px 4px 5px 4px;
     border-radius: 10px;
@@ -86,15 +90,35 @@ button.eon-desktop-item {
     background-color: transparent;
     background-image: none;
     box-shadow: none;
-    transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
+    transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease, opacity 150ms ease;
 }
 
-button.eon-desktop-item:hover {
+.eon-desktop-item:hover {
     background-color: rgba(12, 16, 21, 0.56);
     border-color: rgba(255, 255, 255, 0.14);
 }
 
-button.eon-desktop-item:active {
+.eon-desktop-item:active {
+    background-color: rgba(12, 16, 21, 0.78);
+    border-color: @eon_accent;
+}
+
+.eon-desktop-item.is-selected {
+    background-color: rgba(12, 16, 21, 0.72);
+    border-color: @eon_accent;
+}
+
+.eon-desktop-item.is-dragging {
+    background-color: rgba(12, 16, 21, 0.84);
+    border-color: @eon_accent;
+    opacity: 0.90;
+}
+
+.eon-desktop-item.is-cut {
+    opacity: 0.50;
+}
+
+.eon-desktop-item.is-drop-target {
     background-color: rgba(12, 16, 21, 0.78);
     border-color: @eon_accent;
 }
@@ -109,14 +133,27 @@ button.eon-desktop-item:active {
     transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
 }
 
-button.eon-desktop-item:hover .eon-desktop-item-badge {
+.eon-desktop-item:hover .eon-desktop-item-badge {
     border-color: @eon_accent;
     box-shadow: 0 0 0 2px @eon_accent_muted, 0 6px 18px rgba(0, 0, 0, 0.55);
     transform: scale(1.05);
 }
 
-button.eon-desktop-item:active .eon-desktop-item-badge {
+.eon-desktop-item:active .eon-desktop-item-badge {
     transform: scale(0.97);
+}
+
+.eon-desktop-item.is-dragging .eon-desktop-item-badge {
+    border-color: @eon_accent;
+    box-shadow: 0 0 0 2px @eon_accent_muted, 0 10px 26px rgba(0, 0, 0, 0.65);
+    transform: scale(1.07);
+}
+
+.eon-desktop-item.is-drop-target .eon-desktop-item-badge {
+    border-color: @eon_accent;
+    border-style: dashed;
+    box-shadow: 0 0 0 3px @eon_accent_muted, 0 8px 22px rgba(0, 0, 0, 0.6);
+    transform: scale(1.08);
 }
 
 window.eon-desktop-dialog {

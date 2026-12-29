@@ -19,7 +19,7 @@ use std::rc::Rc;
 use gtk4::gio::prelude::SettingsExt;
 use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::{ContentFit, EventSequenceState, GestureClick, Overlay, Picture, Window, gio};
+use gtk4::{ContentFit, EventControllerKey, Overlay, Picture, Window, gio};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
 
@@ -562,7 +562,7 @@ fn build_ui(app: &adw::Application) {
         win.set_anchor(Edge::Left, true);
         win.set_anchor(Edge::Right, true);
         win.set_exclusive_zone(-1);
-        win.set_keyboard_mode(KeyboardMode::None);
+        win.set_keyboard_mode(KeyboardMode::OnDemand);
     }
 
     let picture = Picture::new();
@@ -570,52 +570,41 @@ fn build_ui(app: &adw::Application) {
     picture.set_can_shrink(true);
     picture.set_hexpand(true);
     picture.set_vexpand(true);
-    picture.set_can_target(true);
+    picture.set_can_target(false);
 
-    let (items_overlay, refresh_items, desktop_monitor) = desktop::build_desktop_items_overlay(app);
+    // Native multi-MIME Wayland clipboard persistence & file clipboard controller.
+    let clipboard = eon_core::clipboard::ClipboardService::spawn(|| {
+        eon_core::ipc::send(eon_core::ipc::SOCK_SURFACE, "clip:changed");
+    });
+
+    let (items_canvas, desktop_ctrl, desktop_monitor) =
+        desktop::build_desktop_items_overlay(app, clipboard.clone());
     let (drives_overlay, vol_monitor) = drives::build_desktop_drives_overlay();
 
-    // Left-click on empty desktop dismisses open Control Center & Applications Drawer.
-    let desktop_click = GestureClick::new();
-    desktop_click.set_button(1);
-    desktop_click.connect_pressed(|_, _, _, _| {
-        eon_core::ipc::send(eon_core::ipc::SOCK_CONTROL, "close");
-        eon_core::ipc::send(eon_core::ipc::SOCK_DRAWER, "close");
-    });
-    picture.add_controller(desktop_click);
+    // Keyboard shortcuts on the desktop surface (Ctrl+C/X/V, F2, Delete, Enter, Escape).
+    {
+        let key_ctrl = EventControllerKey::new();
+        let ctrl_k = desktop_ctrl.clone();
+        key_ctrl.connect_key_pressed(move |_, key, keycode, state| {
+            ctrl_k.handle_key(key, keycode, state)
+        });
+        win.add_controller(key_ctrl);
+    }
 
-    // Right-click on empty desktop opens the EON Obsidian desktop context menu.
-    let desktop_rclick = GestureClick::new();
-    desktop_rclick.set_button(3);
-    let app_ctx = app.clone();
-    let pic_ctx = picture.clone();
-    let refresh_ctx = Rc::clone(&refresh_items);
-    desktop_rclick.connect_pressed(move |gesture, _, x, y| {
-        gesture.set_state(EventSequenceState::Claimed);
-        eon_core::ipc::send(eon_core::ipc::SOCK_CONTROL, "close");
-        eon_core::ipc::send(eon_core::ipc::SOCK_DRAWER, "close");
-        desktop::show_desktop_context_menu(
-            &app_ctx,
-            &pic_ctx,
-            x.round() as i32,
-            y.round() as i32,
-            Rc::clone(&refresh_ctx),
-        );
-    });
-    picture.add_controller(desktop_rclick);
-
-    // Event-driven IPC for live desktop refresh and deterministic context menu triggering.
-    let app_ipc = app.clone();
-    let pic_ipc = picture.clone();
-    let refresh_ipc = Rc::clone(&refresh_items);
+    // Event-driven IPC for live desktop refresh, clipboard updates, arrange, and menu triggers.
+    let ctrl_ipc = desktop_ctrl.clone();
     eon_core::ipc::listen(eon_core::ipc::SOCK_SURFACE, move |msg| {
         if msg == "refresh" {
-            refresh_ipc();
+            ctrl_ipc.refresh();
+        } else if msg == "arrange" {
+            ctrl_ipc.arrange_icons();
+        } else if msg == "clip:changed" {
+            ctrl_ipc.sync_cut_styles();
         } else if let Some(coords) = msg.strip_prefix("menu:") {
             let mut parts = coords.split(':');
             let x = parts.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(520);
             let y = parts.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(280);
-            desktop::show_desktop_context_menu(&app_ipc, &pic_ipc, x, y, Rc::clone(&refresh_ipc));
+            ctrl_ipc.show_empty_menu_at(x, y);
         }
     });
 
@@ -623,7 +612,7 @@ fn build_ui(app: &adw::Application) {
     overlay.set_hexpand(true);
     overlay.set_vexpand(true);
     overlay.set_child(Some(&picture));
-    overlay.add_overlay(&items_overlay);
+    overlay.add_overlay(&items_canvas);
     overlay.add_overlay(&drives_overlay);
     win.set_child(Some(&overlay));
 
@@ -712,10 +701,13 @@ fn build_ui(app: &adw::Application) {
     ));
     let vol_keeper: Rc<RefCell<Option<gio::VolumeMonitor>>> = Rc::new(RefCell::new(Some(vol_monitor)));
     let dir_keeper: Rc<RefCell<Option<gio::FileMonitor>>> = Rc::new(RefCell::new(desktop_monitor));
+    let clip_keeper: Rc<RefCell<Option<eon_core::clipboard::ClipboardService>>> =
+        Rc::new(RefCell::new(clipboard));
     win.connect_destroy(move |_| {
         keepers.borrow_mut().clear();
         vol_keeper.borrow_mut().take();
         dir_keeper.borrow_mut().take();
+        clip_keeper.borrow_mut().take();
     });
 
     win.present();

@@ -9,6 +9,7 @@ pub struct ContextMenuItem {
     pub icon: &'static str,
     pub destructive: bool,
     pub separator_before: bool,
+    pub sensitive: bool,
     pub on_click: Box<dyn Fn()>,
 }
 
@@ -23,6 +24,7 @@ impl ContextMenuItem {
             icon,
             destructive: false,
             separator_before: false,
+            sensitive: true,
             on_click: Box::new(on_click),
         }
     }
@@ -34,6 +36,11 @@ impl ContextMenuItem {
 
     pub fn with_separator(mut self) -> Self {
         self.separator_before = true;
+        self
+    }
+
+    pub fn sensitive(mut self, sensitive: bool) -> Self {
+        self.sensitive = sensitive;
         self
     }
 }
@@ -124,6 +131,7 @@ fn show_context_menu_inner(
         if item.destructive {
             btn.add_css_class("is-destructive");
         }
+        btn.set_sensitive(item.sensitive);
 
         let pop_ref = popover.clone();
         let cb = item.on_click;

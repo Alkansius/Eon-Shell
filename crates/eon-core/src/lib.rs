@@ -1,4 +1,5 @@
 pub mod accent;
+pub mod clipboard;
 pub mod ipc;
 pub mod menu;
 pub mod pins;
@@ -65,6 +66,10 @@ button.eon-ctx-item.is-destructive {
 button.eon-ctx-item.is-destructive:hover {
     background-color: #6b1430;
     color: #ffffff;
+}
+
+button.eon-ctx-item:disabled {
+    opacity: 0.40;
 }
 
 .eon-ctx-icon {

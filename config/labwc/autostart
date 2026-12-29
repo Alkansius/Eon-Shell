@@ -89,10 +89,8 @@ launch_mod() {
     ) &
 }
 
-# Persistent Wayland clipboard manager (keeps Ctrl+C/Ctrl+X alive after closing source apps)
-if command -v wl-paste >/dev/null 2>&1 && command -v clipman >/dev/null 2>&1; then
-    wl-paste -t text --watch clipman store >/tmp/clipman.log 2>&1 &
-fi
+# Native multi-MIME Wayland clipboard persistence is hosted inside `eon-surface`
+# (preserves files, cut state, images, HTML, and text without stealing live selections).
 
 # Auto-enable 125% scaling on first login for laptops / screens <= 15.6" (skipped if displays.sh exists)
 if command -v eon-auto-scale >/dev/null 2>&1; then
