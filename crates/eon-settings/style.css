@@ -443,9 +443,9 @@ switch:checked {
 
 .eon-overview-video-frame {
     border-radius: 10px;
-    background-color: #06090d;
-    border: 1px solid rgba(55, 199, 201, 0.28);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
 }
 
 .eon-overview-video {
