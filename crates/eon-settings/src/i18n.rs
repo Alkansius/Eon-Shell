@@ -331,6 +331,12 @@ fn tr_uk(s: &str) -> &str {
         "Mount phone storage in Files (Nautilus) over Wi-Fi" => "Монтувати пам'ять телефону у Файлах по Wi-Fi",
         "Shared Wallpaper" => "Спільні шпалери",
         "Sync desktop wallpaper with Sailfish OS Ambience" => "Синхронізувати шпалери робочого столу з Sailfish OS Ambience",
+        "Sailfish OS App" => "Застосунок для Sailfish OS",
+        "Download EON Connect (.rpm)" => "Завантажити EON Connect (.rpm)",
+        "Scan this QR code with your phone to open GitHub and download the Sailfish OS RPM package (aarch64 / armv7hl)." => "Відскануйте QR-код телефоном, щоб відкрити GitHub і завантажити RPM-пакунок для Sailfish OS (aarch64 / armv7hl).",
+        "Copy Link" => "Копіювати посилання",
+        "Copied!" => "Скопійовано!",
+        "Open GitHub" => "Відкрити GitHub",
 
         // Administration
         "Clock & Format" => "Годинник і формат",
@@ -374,6 +380,10 @@ fn tr_uk(s: &str) -> &str {
         "Disks" => "Диски",
         "Disk Usage" => "Аналізатор диска",
         "App Store" => "Магазин програм",
+        "EON Shell Overview" => "Огляд EON Shell",
+        "Interactive Shell Tour" => "Інтерактивний огляд оболонки",
+        "Dock, app launcher, control center, smart window corners, tiling, and workspaces" => "Док, меню програм, центр керування, розумні кути вікон, тайлінг і простори",
+        "Open in Player" => "Відкрити у плеєрі",
 
         _ => s,
     }
@@ -422,6 +432,16 @@ fn tr_pl(s: &str) -> &str {
         "Suspend" => "Uśpij",
         "Reboot" => "Uruchom ponownie",
         "Power Off" => "Wyłącz",
+        "EON Shell Overview" => "Przegląd EON Shell",
+        "Interactive Shell Tour" => "Interaktywny przegląd powłoki",
+        "Dock, app launcher, control center, smart window corners, tiling, and workspaces" => "Dok, menu aplikacji, centrum sterowania, inteligentne rogi okien, kafelkowanie i obszary robocze",
+        "Open in Player" => "Otwórz w odtwarzaczu",
+        "Sailfish OS App" => "Aplikacja dla Sailfish OS",
+        "Download EON Connect (.rpm)" => "Pobierz EON Connect (.rpm)",
+        "Scan this QR code with your phone to open GitHub and download the Sailfish OS RPM package (aarch64 / armv7hl)." => "Zeskanuj kod QR telefonem, aby otworzyć GitHub i pobrać pakiet RPM dla Sailfish OS (aarch64 / armv7hl).",
+        "Copy Link" => "Kopiuj link",
+        "Copied!" => "Skopiowano!",
+        "Open GitHub" => "Otwórz GitHub",
         _ => s,
     }
 }
@@ -469,6 +489,16 @@ fn tr_de(s: &str) -> &str {
         "Suspend" => "Bereitschaft",
         "Reboot" => "Neustart",
         "Power Off" => "Ausschalten",
+        "EON Shell Overview" => "EON Shell-Überblick",
+        "Interactive Shell Tour" => "Interaktive Tour durch die Oberfläche",
+        "Dock, app launcher, control center, smart window corners, tiling, and workspaces" => "Dock, Anwendungsmenü, Kontrollzentrum, smarte Fensterecken, Tiling und Arbeitsflächen",
+        "Open in Player" => "Im Player öffnen",
+        "Sailfish OS App" => "Sailfish OS-App",
+        "Download EON Connect (.rpm)" => "EON Connect herunterladen (.rpm)",
+        "Scan this QR code with your phone to open GitHub and download the Sailfish OS RPM package (aarch64 / armv7hl)." => "Scannen Sie diesen QR-Code mit dem Telefon, um GitHub zu öffnen und das Sailfish OS RPM-Paket herunterzuladen (aarch64 / armv7hl).",
+        "Copy Link" => "Link kopieren",
+        "Copied!" => "Kopiert!",
+        "Open GitHub" => "GitHub öffnen",
         _ => s,
     }
 }
@@ -516,6 +546,16 @@ fn tr_fr(s: &str) -> &str {
         "Suspend" => "Mettre en veille",
         "Reboot" => "Redémarrer",
         "Power Off" => "Éteindre",
+        "EON Shell Overview" => "Aperçu d'EON Shell",
+        "Interactive Shell Tour" => "Présentation interactive du bureau",
+        "Dock, app launcher, control center, smart window corners, tiling, and workspaces" => "Dock, lanceur, centre de contrôle, coins intelligents, mosaïque et espaces de travail",
+        "Open in Player" => "Ouvrir dans le lecteur",
+        "Sailfish OS App" => "Application Sailfish OS",
+        "Download EON Connect (.rpm)" => "Télécharger EON Connect (.rpm)",
+        "Scan this QR code with your phone to open GitHub and download the Sailfish OS RPM package (aarch64 / armv7hl)." => "Scannez ce code QR avec votre téléphone pour ouvrir GitHub et télécharger le paquet RPM Sailfish OS (aarch64 / armv7hl).",
+        "Copy Link" => "Copier le lien",
+        "Copied!" => "Copié !",
+        "Open GitHub" => "Ouvrir GitHub",
         _ => s,
     }
 }
@@ -563,6 +603,16 @@ fn tr_cs(s: &str) -> &str {
         "Suspend" => "Uspat",
         "Reboot" => "Restartovat",
         "Power Off" => "Vypnout",
+        "EON Shell Overview" => "Přehled EON Shell",
+        "Interactive Shell Tour" => "Interaktivní prohlídka prostředí",
+        "Dock, app launcher, control center, smart window corners, tiling, and workspaces" => "Dok, menu aplikací, ovládací centrum, chytré rohy oken, dlaždice a pracovní plochy",
+        "Open in Player" => "Otevřít v přehrávači",
+        "Sailfish OS App" => "Aplikace pro Sailfish OS",
+        "Download EON Connect (.rpm)" => "Stáhnout EON Connect (.rpm)",
+        "Scan this QR code with your phone to open GitHub and download the Sailfish OS RPM package (aarch64 / armv7hl)." => "Naskenujte tento QR kód telefonem, otevřete GitHub a stáhněte balíček RPM pro Sailfish OS (aarch64 / armv7hl).",
+        "Copy Link" => "Kopírovat odkaz",
+        "Copied!" => "Zkopírováno!",
+        "Open GitHub" => "Otevřít GitHub",
         _ => s,
     }
 }
@@ -632,6 +682,16 @@ fn tr_pt(s: &str) -> &str {
         "Suspend" => "Suspender",
         "Reboot" => "Reiniciar",
         "Power Off" => "Desligar",
+        "EON Shell Overview" => "Visão geral do EON Shell",
+        "Interactive Shell Tour" => "Tour interativo pela interface",
+        "Dock, app launcher, control center, smart window corners, tiling, and workspaces" => "Dock, menu de aplicativos, central de controle, cantos inteligentes, organização e áreas de trabalho",
+        "Open in Player" => "Abrir no reprodutor",
+        "Sailfish OS App" => "Aplicativo para Sailfish OS",
+        "Download EON Connect (.rpm)" => "Baixar EON Connect (.rpm)",
+        "Scan this QR code with your phone to open GitHub and download the Sailfish OS RPM package (aarch64 / armv7hl)." => "Escaneie este código QR com o celular para abrir o GitHub e baixar o pacote RPM para Sailfish OS (aarch64 / armv7hl).",
+        "Copy Link" => "Copiar link",
+        "Copied!" => "Copiado!",
+        "Open GitHub" => "Abrir GitHub",
         _ => s,
     }
 }

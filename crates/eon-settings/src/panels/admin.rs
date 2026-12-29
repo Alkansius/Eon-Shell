@@ -11,7 +11,8 @@ use gtk4::gdk_pixbuf::{InterpType, Pixbuf};
 use gtk4::{gio, glib};
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, DropDown, FileDialog, FileFilter, Label, Orientation, StringList,
+    Align, Box as GtkBox, Button, DropDown, FileDialog, FileFilter, Label, MediaFile, MediaStream,
+    Orientation, Overflow, StringList, Video,
 };
 use libadwaita as adw;
 
@@ -456,6 +457,98 @@ fn parse_update_check_output(out: &str) -> UpdateCheckResult {
     }
 }
 
+fn resolve_overview_video_from(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find(|p| p.is_file()).cloned()
+}
+
+pub fn find_overview_video_path() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(val) = std::env::var_os("EON_OVERVIEW_VIDEO")
+        && !val.is_empty()
+    {
+        candidates.push(PathBuf::from(val));
+    }
+    candidates.push(PathBuf::from("/usr/share/eon/videos/eon-shell-overview.mp4"));
+    candidates.push(PathBuf::from("/workspace/assets/eon-shell-overview.mp4"));
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent();
+        for _ in 0..4 {
+            let Some(dir) = cur else {
+                break;
+            };
+            candidates.push(dir.join("assets/eon-shell-overview.mp4"));
+            cur = dir.parent();
+        }
+    }
+    candidates.push(PathBuf::from("assets/eon-shell-overview.mp4"));
+    resolve_overview_video_from(&candidates)
+}
+
+fn open_overview_video(path: &Path) {
+    let path_str = path.to_string_lossy().to_string();
+    if Command::new("showtime")
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_err()
+    {
+        spawn_detached("xdg-open", &[&path_str]);
+    }
+}
+
+fn build_overview_video_card(video_path: &Path) -> GtkBox {
+    let video_wrap = GtkBox::new(Orientation::Vertical, 0);
+    video_wrap.add_css_class("eon-overview-video-wrap");
+
+    let frame = GtkBox::new(Orientation::Vertical, 0);
+    frame.add_css_class("eon-overview-video-frame");
+    frame.set_overflow(Overflow::Hidden);
+    frame.set_hexpand(true);
+
+    let media = MediaFile::for_filename(video_path);
+    media.set_muted(true);
+    media.set_loop(true);
+
+    let video = Video::new();
+    video.add_css_class("eon-overview-video");
+    video.set_media_stream(Some(&media));
+    video.set_autoplay(true);
+    video.set_loop(true);
+    video.set_hexpand(true);
+    video.set_vexpand(false);
+    video.set_size_request(-1, 378);
+
+    {
+        let m_play = media.clone();
+        video.connect_map(move |_| m_play.play());
+    }
+    {
+        let m_pause = media.clone();
+        video.connect_unmap(move |_| m_pause.pause());
+    }
+    video.connect_destroy(|v| {
+        v.set_media_stream(None::<&MediaStream>);
+    });
+
+    frame.append(&video);
+    video_wrap.append(&frame);
+
+    let open_btn = Button::with_label(tr("Open in Player"));
+    open_btn.add_css_class("eon-btn");
+    let path_owned = video_path.to_path_buf();
+    open_btn.connect_clicked(move |_| open_overview_video(&path_owned));
+
+    let action_row = make_row_with_widget(
+        "Interactive Shell Tour",
+        Some("Dock, app launcher, control center, smart window corners, tiling, and workspaces"),
+        &open_btn,
+    );
+
+    make_card(vec![video_wrap, action_row])
+}
+
 pub fn build_system_panel() -> GtkBox {
     let page = make_page_container();
 
@@ -563,6 +656,11 @@ pub fn build_system_panel() -> GtkBox {
     ];
     page.append(&make_card(rows));
 
+    if let Some(video_path) = find_overview_video_path() {
+        page.append(&make_group_title("EON Shell Overview"));
+        page.append(&build_overview_video_card(&video_path));
+    }
+
     page.append(&make_group_title("System Tools"));
     let tools = GtkBox::new(Orientation::Horizontal, 10);
 
@@ -593,7 +691,8 @@ pub fn build_system_panel() -> GtkBox {
 
 #[cfg(test)]
 mod tests {
-    use super::{UpdateCheckResult, parse_update_check_output};
+    use super::{UpdateCheckResult, parse_update_check_output, resolve_overview_video_from};
+    use std::fs;
 
     #[test]
     fn parses_up_to_date_output() {
@@ -656,5 +755,26 @@ Installed EON Shell commit: 2737958
 GitHub EON Shell commit   : unreachable (offline)
 ";
         assert_eq!(parse_update_check_output(out), UpdateCheckResult::Offline);
+    }
+
+    #[test]
+    fn resolves_first_existing_overview_video() {
+        let dir = std::env::temp_dir().join(format!("eon-settings-video-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let missing = dir.join("missing.mp4");
+        let first = dir.join("first.mp4");
+        let second = dir.join("second.mp4");
+        assert_eq!(resolve_overview_video_from(&[missing.clone(), first.clone()]), None);
+
+        fs::write(&first, b"v1").unwrap();
+        fs::write(&second, b"v2").unwrap();
+        assert_eq!(
+            resolve_overview_video_from(&[missing, first.clone(), second]),
+            Some(first)
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

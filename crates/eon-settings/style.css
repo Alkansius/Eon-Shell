@@ -435,3 +435,34 @@ switch {
 switch:checked {
     background-color: @eon_accent;
 }
+
+/* Embedded EON Shell overview video inside About / System panel */
+.eon-overview-video-wrap {
+    padding: 12px;
+}
+
+.eon-overview-video-frame {
+    border-radius: 10px;
+    background-color: #06090d;
+    border: 1px solid rgba(55, 199, 201, 0.28);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+
+.eon-overview-video {
+    background-color: #06090d;
+}
+
+/* Scannable QR card for Sailfish OS EON Connect RPM download */
+.eon-qr-frame {
+    background-color: #ffffff;
+    border-radius: 12px;
+    padding: 6px;
+    border: 1px solid rgba(55, 199, 201, 0.35);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+}
+
+.eon-qr-url {
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+    font-size: 11px;
+    color: @eon_accent_bright;
+}

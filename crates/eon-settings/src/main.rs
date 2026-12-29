@@ -128,7 +128,7 @@ const CATEGORIES: &[CategorySpec] = &[
                 id: "myphone",
                 title: "My Phone",
                 icon: "eon-sailfish",
-                keywords: "phone my phone sailfish eon connect sync notifications files sftp clipboard телефон мій телефон смартфон міст",
+                keywords: "phone my phone sailfish eon connect sync notifications files sftp clipboard qr rpm download github телефон мій телефон смартфон міст завантажити",
             },
         ],
     },
@@ -151,7 +151,7 @@ const CATEGORIES: &[CategorySpec] = &[
                 id: "system",
                 title: "System",
                 icon: "computer",
-                keywords: "about system os version kernel cpu memory ram gpu disk update система про пристрій процесор пам'ять",
+                keywords: "about system os version kernel cpu memory ram gpu disk update overview video tour guide система про пристрій процесор пам'ять огляд відео про систему",
             },
         ],
     },
@@ -423,6 +423,18 @@ fn build_ui(
     stack.add_named(&home_scroll, Some("home"));
     stack.add_named(&detail_scroll, Some("detail"));
     stack.set_visible_child_name("home");
+
+    // Destroy active detail panel widgets (e.g. GtkVideo) after sliding back to Home
+    {
+        let detail_cleanup = detail_slot.clone();
+        stack.connect_transition_running_notify(move |st| {
+            if !st.is_transition_running() && st.visible_child_name().as_deref() == Some("home") {
+                while let Some(child) = detail_cleanup.first_child() {
+                    detail_cleanup.remove(&child);
+                }
+            }
+        });
+    }
 
     // Back button & Escape shortcut
     let go_home_btn = Rc::clone(&go_home);

@@ -4,6 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use gtk4::gdk;
 use gtk4::gio::prelude::FileExt;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -11,7 +12,13 @@ use gtk4::{Align, Box as GtkBox, Button, Entry, FileDialog, Image, Label, Orient
 use serde::Deserialize;
 
 use crate::i18n::tr;
-use super::{make_card, make_group_title, make_page_container, make_row_with_widget, make_switch_row};
+use super::{
+    make_card, make_group_title, make_page_container, make_row_with_widget, make_switch_row,
+    spawn_detached,
+};
+
+const CONNECT_RPM_URL: &str = "https://github.com/Alkansius/EON-Connect/tree/main/rpm";
+const CONNECT_RPM_QR_PNG: &[u8] = include_bytes!("../../assets/eon-connect-rpm-qr.png");
 
 #[derive(Debug, Clone, Deserialize)]
 struct DeviceView {
@@ -67,6 +74,86 @@ fn read_connect_snapshot() -> Option<ConnectSnapshot> {
 
 fn send_connect_ipc(cmd: &str) {
     eon_core::ipc::send(eon_core::ipc::SOCK_CONNECT, cmd);
+}
+
+fn build_rpm_qr_card() -> GtkBox {
+    let row = GtkBox::new(Orientation::Horizontal, 18);
+    row.add_css_class("eon-row");
+    row.set_valign(Align::Center);
+
+    let qr_frame = GtkBox::new(Orientation::Vertical, 0);
+    qr_frame.add_css_class("eon-qr-frame");
+    qr_frame.set_halign(Align::Center);
+    qr_frame.set_valign(Align::Center);
+
+    let qr_bytes = glib::Bytes::from_static(CONNECT_RPM_QR_PNG);
+    if let Ok(tex) = gdk::Texture::from_bytes(&qr_bytes) {
+        let img = Image::from_paintable(Some(&tex));
+        img.set_pixel_size(156);
+        img.set_halign(Align::Center);
+        img.set_valign(Align::Center);
+        img.set_tooltip_text(Some(CONNECT_RPM_URL));
+        qr_frame.append(&img);
+    }
+
+    let info = GtkBox::new(Orientation::Vertical, 6);
+    info.set_hexpand(true);
+    info.set_valign(Align::Center);
+
+    let title = Label::new(Some(tr("Download EON Connect (.rpm)")));
+    title.add_css_class("eon-row-title");
+    title.set_halign(Align::Start);
+    title.set_wrap(true);
+
+    let sub = Label::new(Some(tr(
+        "Scan this QR code with your phone to open GitHub and download the Sailfish OS RPM package (aarch64 / armv7hl).",
+    )));
+    sub.add_css_class("eon-row-sub");
+    sub.set_halign(Align::Start);
+    sub.set_wrap(true);
+
+    let url_lbl = Label::new(Some(CONNECT_RPM_URL));
+    url_lbl.add_css_class("eon-qr-url");
+    url_lbl.set_halign(Align::Start);
+    url_lbl.set_selectable(true);
+    url_lbl.set_wrap(true);
+
+    let actions = GtkBox::new(Orientation::Horizontal, 8);
+    actions.set_margin_top(4);
+
+    let copy_btn = Button::with_label(tr("Copy Link"));
+    copy_btn.add_css_class("eon-btn");
+    copy_btn.connect_clicked(|btn| {
+        if let Some(display) = gdk::Display::default() {
+            display.clipboard().set_text(CONNECT_RPM_URL);
+        }
+        btn.set_label(tr("Copied!"));
+        let b_weak = btn.downgrade();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(1600), move || {
+            if let Some(b) = b_weak.upgrade() {
+                b.set_label(tr("Copy Link"));
+            }
+        });
+    });
+
+    let open_btn = Button::with_label(tr("Open GitHub"));
+    open_btn.add_css_class("eon-btn-primary");
+    open_btn.connect_clicked(|_| {
+        spawn_detached("xdg-open", &[CONNECT_RPM_URL]);
+    });
+
+    actions.append(&copy_btn);
+    actions.append(&open_btn);
+
+    info.append(&title);
+    info.append(&sub);
+    info.append(&url_lbl);
+    info.append(&actions);
+
+    row.append(&qr_frame);
+    row.append(&info);
+
+    make_card(vec![row])
 }
 
 pub fn build_myphone_panel() -> GtkBox {
@@ -497,6 +584,9 @@ pub fn build_myphone_panel() -> GtkBox {
         });
     }
 
+    page.append(&make_group_title("Sailfish OS App"));
+    page.append(&build_rpm_qr_card());
+
     render_devices();
 
     // Auto-refresh device status while My Phone panel is mounted
@@ -513,4 +603,16 @@ pub fn build_myphone_panel() -> GtkBox {
     });
 
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CONNECT_RPM_QR_PNG, CONNECT_RPM_URL};
+
+    #[test]
+    fn embedded_qr_png_is_valid() {
+        assert!(CONNECT_RPM_URL.starts_with("https://github.com/Alkansius/EON-Connect/"));
+        assert!(CONNECT_RPM_QR_PNG.len() > 200);
+        assert_eq!(&CONNECT_RPM_QR_PNG[..8], b"\x89PNG\r\n\x1a\n");
+    }
 }
