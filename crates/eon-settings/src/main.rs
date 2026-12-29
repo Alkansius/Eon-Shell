@@ -153,6 +153,12 @@ const CATEGORIES: &[CategorySpec] = &[
                 icon: "computer",
                 keywords: "about system os version kernel cpu memory ram gpu disk update overview video tour guide система про пристрій процесор пам'ять огляд відео про систему",
             },
+            PanelSpec {
+                id: "tutorial",
+                title: "Video Tutorial",
+                icon: "applications-multimedia",
+                keywords: "video tutorial tour guide overview walkthrough shell відео відеотуторіал огляд інструкція",
+            },
         ],
     },
 ];
@@ -175,6 +181,7 @@ fn build_panel_widget(panel_id: &str) -> GtkBox {
         "datetime" => panels::admin::build_datetime_panel(),
         "users" => panels::admin::build_users_panel(),
         "system" => panels::admin::build_system_panel(),
+        "tutorial" => panels::admin::build_tutorial_panel(),
         _ => panels::admin::build_system_panel(),
     }
 }
@@ -190,6 +197,7 @@ fn find_panel_spec(id: &str) -> Option<PanelSpec> {
         "touchpad" => "mouse",
         "printer" | "printers" | "print" | "cups" => "printing",
         "about" => "system",
+        "tour" | "video" | "tutorial" => "tutorial",
         other => other,
     };
     for cat in CATEGORIES {
@@ -360,7 +368,7 @@ fn build_ui(
         let flow = FlowBox::builder()
             .homogeneous(true)
             .min_children_per_line(2)
-            .max_children_per_line(5)
+            .max_children_per_line(4)
             .column_spacing(8)
             .row_spacing(6)
             .selection_mode(SelectionMode::None)

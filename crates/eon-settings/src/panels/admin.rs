@@ -549,6 +549,28 @@ fn build_overview_video_card(video_path: &Path) -> GtkBox {
     make_card(vec![video_wrap, action_row])
 }
 
+pub fn build_tutorial_panel() -> GtkBox {
+    let page = make_page_container();
+    page.append(&make_group_title("EON Shell Overview"));
+
+    if let Some(video_path) = find_overview_video_path() {
+        page.append(&build_overview_video_card(&video_path));
+    } else {
+        let web_btn = Button::with_label(tr("Watch Online"));
+        web_btn.add_css_class("eon-btn-primary");
+        web_btn.connect_clicked(|_| {
+            spawn_detached("xdg-open", &["https://alkansius.github.io/EONos/#tour"]);
+        });
+        page.append(&make_card(vec![make_row_with_widget(
+            "Overview video is not downloaded yet",
+            Some("Run Update System to sync the offline EON Shell video walkthrough"),
+            &web_btn,
+        )]));
+    }
+
+    page
+}
+
 pub fn build_system_panel() -> GtkBox {
     let page = make_page_container();
 
