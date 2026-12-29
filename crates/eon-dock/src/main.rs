@@ -4,6 +4,7 @@ mod ring;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
@@ -85,13 +86,10 @@ fn toggle_expo_signal() {
     }
 }
 
-fn read_workspace_state() -> Option<(u8, u64)> {
+fn read_workspace_state() -> Option<(u8, u64, bool)> {
     let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
     let text = fs::read_to_string(Path::new(&runtime).join("eon-workspace.state")).ok()?;
-    let mut parts = text.split_whitespace();
-    let idx = parts.next()?.parse::<u8>().ok()?;
-    let seq = parts.next()?.parse::<u64>().ok()?;
-    Some((idx, seq))
+    dock_ring::parse_workspace_state(&text)
 }
 
 fn ambience_blur_path() -> Option<PathBuf> {
@@ -1235,31 +1233,46 @@ fn build_ui(app: &adw::Application) {
     launcher_wrap.append(&launcher_overlay);
     root.append(&launcher_wrap);
 
-    // Watch `$XDG_RUNTIME_DIR/eon-workspace.state` to flash the 2x2 ring segment on workspace switches.
+    // Watch `$XDG_RUNTIME_DIR/eon-workspace.state` to highlight the 2x2 ring segment
+    // continuously while hovering in Expo and flash+fade on workspace switches/close.
     {
         let ws_ring_poll = launcher_ws_ring.clone();
         let ws_path = std::env::var("XDG_RUNTIME_DIR")
             .ok()
             .map(|r| PathBuf::from(r).join("eon-workspace.state"));
-        let init_seq = read_workspace_state().map(|(_, seq)| seq).unwrap_or(0);
-        let init_mtime = ws_path
+        let (init_idx, init_seq, init_hold) = read_workspace_state().unwrap_or((1, 0, false));
+        if init_hold {
+            ws_ring_poll.hold_workspace(init_idx);
+        }
+        let init_sig = ws_path
             .as_ref()
             .and_then(|p| fs::metadata(p).ok())
-            .and_then(|m| m.modified().ok());
+            .map(|m| (m.modified().ok(), m.ino()));
         let last_ws_seq = Rc::new(Cell::new(init_seq));
-        let last_ws_mtime = Rc::new(Cell::new(init_mtime));
-        glib::timeout_add_local(Duration::from_millis(80), move || {
-            let cur_mtime = ws_path
+        let last_ws_idx = Rc::new(Cell::new(init_idx));
+        let last_ws_hold = Rc::new(Cell::new(init_hold));
+        let last_ws_sig = Rc::new(Cell::new(init_sig));
+        glib::timeout_add_local(Duration::from_millis(33), move || {
+            let cur_sig = ws_path
                 .as_ref()
                 .and_then(|p| fs::metadata(p).ok())
-                .and_then(|m| m.modified().ok());
-            if cur_mtime != last_ws_mtime.get() {
-                last_ws_mtime.set(cur_mtime);
-                if let Some((idx, seq)) = read_workspace_state()
-                    && seq > last_ws_seq.get()
-                {
+                .map(|m| (m.modified().ok(), m.ino()));
+            if cur_sig != last_ws_sig.get() {
+                last_ws_sig.set(cur_sig);
+                if let Some((idx, seq, hold)) = read_workspace_state() {
+                    let changed = seq > last_ws_seq.get()
+                        || (hold && (idx != last_ws_idx.get() || !last_ws_hold.get()))
+                        || (!hold && last_ws_hold.get());
+                    if changed {
+                        if hold {
+                            ws_ring_poll.hold_workspace(idx);
+                        } else {
+                            ws_ring_poll.flash_workspace(idx);
+                        }
+                    }
                     last_ws_seq.set(seq);
-                    ws_ring_poll.flash_workspace(idx);
+                    last_ws_idx.set(idx);
+                    last_ws_hold.set(hold);
                 }
             }
             glib::ControlFlow::Continue
@@ -1312,6 +1325,14 @@ fn build_ui(app: &adw::Application) {
         other if other.starts_with("app:activate:") => {
             if let Some(target) = other.strip_prefix("app:activate:") {
                 apps_ipc.activate_or_launch(target);
+            }
+        }
+        other if other.starts_with("workspace:hold:") => {
+            if let Some(idx) = other
+                .strip_prefix("workspace:hold:")
+                .and_then(|s| s.trim().parse::<u8>().ok())
+            {
+                ws_ring_ipc.hold_workspace(idx);
             }
         }
         other if other.starts_with("workspace:") => {

@@ -260,6 +260,20 @@ pub fn workspace_quadrant(ws_index: u8) -> TileMask {
     }
 }
 
+/// Parses `$XDG_RUNTIME_DIR/eon-workspace.state`: `"<idx> <seq> [hold]\n"`.
+/// The optional 3rd field (`1`/`true`) keeps the quadrant ring lit while Expo hovers.
+pub fn parse_workspace_state(text: &str) -> Option<(u8, u64, bool)> {
+    let mut parts = text.split_whitespace();
+    let idx = parts.next()?.parse::<u8>().ok()?;
+    let seq = parts.next()?.parse::<u64>().ok()?;
+    let hold = match parts.next() {
+        Some("1") | Some("true") => true,
+        Some("0") | Some("false") | None => false,
+        Some(_) => return None,
+    };
+    Some((idx, seq, hold))
+}
+
 const WS_RING_HOLD_MS: u128 = 2200;
 const WS_RING_FADE_MS: u128 = 400;
 const WS_RING_TOTAL_MS: u128 = WS_RING_HOLD_MS + WS_RING_FADE_MS;
@@ -307,6 +321,20 @@ impl WorkspaceRingOverlay {
 
     pub fn widget(&self) -> &DrawingArea {
         &self.area
+    }
+
+    pub fn hold_workspace(&self, ws_index: u8) {
+        let mask = workspace_quadrant(ws_index);
+        if mask.is_empty() {
+            return;
+        }
+        if let Some(id) = self.anim_source.borrow_mut().take() {
+            id.remove();
+        }
+        self.active_mask.set(mask);
+        self.alpha.set(1.0);
+        self.shown_at.set(None);
+        self.area.queue_draw();
     }
 
     pub fn flash_workspace(&self, ws_index: u8) {
@@ -408,5 +436,15 @@ mod tests {
         assert_eq!(workspace_quadrant(4), TileMask::BOTTOM_RIGHT);
         assert_eq!(workspace_quadrant(0), TileMask::EMPTY);
         assert_eq!(workspace_quadrant(5), TileMask::EMPTY);
+    }
+
+    #[test]
+    fn parses_workspace_state_lines() {
+        assert_eq!(parse_workspace_state("1 0\n"), Some((1, 0, false)));
+        assert_eq!(parse_workspace_state("2 7 1\n"), Some((2, 7, true)));
+        assert_eq!(parse_workspace_state("4 8 0\n"), Some((4, 8, false)));
+        assert_eq!(parse_workspace_state("3 9 true"), Some((3, 9, true)));
+        assert_eq!(parse_workspace_state("2 1 invalid"), None);
+        assert_eq!(parse_workspace_state("2"), None);
     }
 }

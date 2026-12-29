@@ -378,7 +378,7 @@ fn read_last_ota_sync() -> String {
             }
         }
     }
-    tr("Automatic OTA enabled").to_string()
+    tr("Monthly update schedule").to_string()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -538,7 +538,7 @@ pub fn build_system_panel() -> GtkBox {
         make_info_row("Last Sync", &last_sync),
         make_row_with_widget(
             "EON OS OTA Update",
-            Some("Sync EON Shell, Alpine packages, and Flatpak apps"),
+            Some("Manual & monthly full updates for EON Shell, Alpine packages, and Flatpak apps"),
             &update_btn,
         ),
     ]));
