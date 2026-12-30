@@ -466,3 +466,47 @@ switch:checked {
     font-size: 11px;
     color: @eon_accent_bright;
 }
+
+/* Interactive 4-step Secure Boot activation walkthrough */
+.eon-sb-guide {
+    padding: 12px 16px 14px;
+}
+
+.eon-sb-guide-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #cbd5e1;
+    margin-bottom: 4px;
+}
+
+.eon-sb-step-num {
+    min-width: 20px;
+    min-height: 20px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #94a3b8;
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.eon-sb-step-num-active {
+    color: #071014;
+    background-color: @eon_accent;
+    border-color: @eon_accent_bright;
+}
+
+.eon-sb-step-num-done {
+    color: @eon_accent_bright;
+    background-color: @eon_accent_muted;
+    border-color: rgba(55, 199, 201, 0.35);
+}
+
+.eon-sb-step-text {
+    font-size: 12px;
+    color: #94a3b8;
+}
+
+.eon-sb-step-text-active {
+    color: #f1f5f9;
+}

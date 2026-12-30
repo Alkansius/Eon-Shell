@@ -408,6 +408,11 @@ fn tr_uk(s: &str) -> &str {
         "Legacy BIOS detected — Secure Boot requires UEFI firmware" => "Виявлено класичний BIOS — для Secure Boot потрібна прошивка UEFI",
         "Install EON OS to disk first to configure Secure Boot" => "Спочатку встановіть EON OS на диск, щоб налаштувати Secure Boot",
         "Automatic UKI & Limine signing with sbctl on every kernel update" => "Автоматичний підпис UKI та Limine через sbctl при кожному оновленні ядра",
+        "How to Activate Secure Boot" => "Як активувати Secure Boot",
+        "Reboot into UEFI/BIOS setup (F10, F2, or Del) and open Security → Secure Boot." => "Перезавантажтеся в UEFI/BIOS (F10, F2 або Del) і відкрийте Security → Secure Boot.",
+        "Clear existing Secure Boot keys (enable Setup Mode), save changes, and boot into EON OS." => "Очистіть поточні ключі Secure Boot (увімкніть Setup Mode), збережіть зміни й завантажте EON OS.",
+        "Click «Enable Secure Boot» above — EON OS will create keys, sign UKI + Limine, and enroll them." => "Натисніть «Увімкнути Secure Boot» вище — EON OS створить ключі, підпише UKI + Limine та запише їх.",
+        "Reboot into UEFI/BIOS again and turn Secure Boot ON — future kernel updates re-sign automatically." => "Знову перезавантажтеся в UEFI/BIOS і увімкніть Secure Boot — надалі ядро підписується автоматично.",
 
         _ => s,
     }
@@ -490,6 +495,11 @@ fn tr_pl(s: &str) -> &str {
         "Legacy BIOS detected — Secure Boot requires UEFI firmware" => "Wykryto klasyczny BIOS — Secure Boot wymaga UEFI",
         "Install EON OS to disk first to configure Secure Boot" => "Najpierw zainstaluj EON OS na dysku, aby skonfigurować Secure Boot",
         "Automatic UKI & Limine signing with sbctl on every kernel update" => "Automatyczne podpisywanie UKI i Limine przez sbctl przy aktualizacji jądra",
+        "How to Activate Secure Boot" => "Jak aktywować Secure Boot",
+        "Reboot into UEFI/BIOS setup (F10, F2, or Del) and open Security → Secure Boot." => "Uruchom ponownie w UEFI/BIOS (F10, F2 lub Del) i otwórz Security → Secure Boot.",
+        "Clear existing Secure Boot keys (enable Setup Mode), save changes, and boot into EON OS." => "Wyczyść istniejące klucze Secure Boot (tryb Setup Mode), zapisz zmiany i uruchom EON OS.",
+        "Click «Enable Secure Boot» above — EON OS will create keys, sign UKI + Limine, and enroll them." => "Kliknij «Włącz Secure Boot» powyżej — EON OS utworzy klucze, podpisze UKI + Limine i zapisze je.",
+        "Reboot into UEFI/BIOS again and turn Secure Boot ON — future kernel updates re-sign automatically." => "Uruchom ponownie w UEFI/BIOS i włącz Secure Boot — kolejne aktualizacje jądra podpisują się automatycznie.",
         _ => s,
     }
 }
@@ -571,6 +581,11 @@ fn tr_de(s: &str) -> &str {
         "Legacy BIOS detected — Secure Boot requires UEFI firmware" => "Legacy-BIOS erkannt — Secure Boot erfordert UEFI-Firmware",
         "Install EON OS to disk first to configure Secure Boot" => "Installieren Sie EON OS zuerst auf der Festplatte, um Secure Boot einzurichten",
         "Automatic UKI & Limine signing with sbctl on every kernel update" => "Automatische UKI- & Limine-Signierung mit sbctl bei jedem Kernel-Update",
+        "How to Activate Secure Boot" => "So aktivieren Sie Secure Boot",
+        "Reboot into UEFI/BIOS setup (F10, F2, or Del) and open Security → Secure Boot." => "Starten Sie ins UEFI/BIOS (F10, F2 oder Entf) und öffnen Sie Security → Secure Boot.",
+        "Clear existing Secure Boot keys (enable Setup Mode), save changes, and boot into EON OS." => "Löschen Sie vorhandene Secure Boot-Schlüssel (Setup-Modus), speichern Sie und starten Sie EON OS.",
+        "Click «Enable Secure Boot» above — EON OS will create keys, sign UKI + Limine, and enroll them." => "Klicken Sie oben auf «Secure Boot aktivieren» — EON OS erstellt Schlüssel, signiert UKI + Limine und trägt sie ein.",
+        "Reboot into UEFI/BIOS again and turn Secure Boot ON — future kernel updates re-sign automatically." => "Starten Sie erneut ins UEFI/BIOS und schalten Sie Secure Boot EIN — künftige Kernel-Updates werden automatisch signiert.",
         _ => s,
     }
 }
@@ -652,6 +667,11 @@ fn tr_fr(s: &str) -> &str {
         "Legacy BIOS detected — Secure Boot requires UEFI firmware" => "BIOS classique détecté — Secure Boot nécessite un micrologiciel UEFI",
         "Install EON OS to disk first to configure Secure Boot" => "Installez d'abord EON OS sur le disque pour configurer Secure Boot",
         "Automatic UKI & Limine signing with sbctl on every kernel update" => "Signature automatique d'UKI et de Limine via sbctl à chaque mise à jour du noyau",
+        "How to Activate Secure Boot" => "Comment activer Secure Boot",
+        "Reboot into UEFI/BIOS setup (F10, F2, or Del) and open Security → Secure Boot." => "Redémarrez dans l'UEFI/BIOS (F10, F2 ou Suppr) et ouvrez Security → Secure Boot.",
+        "Clear existing Secure Boot keys (enable Setup Mode), save changes, and boot into EON OS." => "Effacez les clés Secure Boot existantes (mode Setup Mode), enregistrez et démarrez EON OS.",
+        "Click «Enable Secure Boot» above — EON OS will create keys, sign UKI + Limine, and enroll them." => "Cliquez sur «Activer Secure Boot» ci-dessus — EON OS crée les clés, signe UKI + Limine et les enregistre.",
+        "Reboot into UEFI/BIOS again and turn Secure Boot ON — future kernel updates re-sign automatically." => "Redémarrez à nouveau dans l'UEFI/BIOS et activez Secure Boot — les futures mises à jour seront signées automatiquement.",
         _ => s,
     }
 }
@@ -733,6 +753,11 @@ fn tr_cs(s: &str) -> &str {
         "Legacy BIOS detected — Secure Boot requires UEFI firmware" => "Zjištěn klasický BIOS — Secure Boot vyžaduje UEFI",
         "Install EON OS to disk first to configure Secure Boot" => "Nejprve nainstalujte EON OS na disk, abyste mohli nastavit Secure Boot",
         "Automatic UKI & Limine signing with sbctl on every kernel update" => "Automatické podepisování UKI a Limine pomocí sbctl při každé aktualizaci jádra",
+        "How to Activate Secure Boot" => "Jak aktivovat Secure Boot",
+        "Reboot into UEFI/BIOS setup (F10, F2, or Del) and open Security → Secure Boot." => "Restartujte do UEFI/BIOS (F10, F2 nebo Del) a otevřete Security → Secure Boot.",
+        "Clear existing Secure Boot keys (enable Setup Mode), save changes, and boot into EON OS." => "Vymažte stávající klíče Secure Boot (režim Setup Mode), uložte změny a spusťte EON OS.",
+        "Click «Enable Secure Boot» above — EON OS will create keys, sign UKI + Limine, and enroll them." => "Klikněte výše na «Zapnout Secure Boot» — EON OS vytvoří klíče, podepíše UKI + Limine a nahraje je.",
+        "Reboot into UEFI/BIOS again and turn Secure Boot ON — future kernel updates re-sign automatically." => "Znovu restartujte do UEFI/BIOS a zapněte Secure Boot — budoucí aktualizace jádra se podepisují automaticky.",
         _ => s,
     }
 }
@@ -836,6 +861,11 @@ fn tr_pt(s: &str) -> &str {
         "Legacy BIOS detected — Secure Boot requires UEFI firmware" => "BIOS legado detectado — o Secure Boot requer firmware UEFI",
         "Install EON OS to disk first to configure Secure Boot" => "Instale o EON OS no disco primeiro para configurar o Secure Boot",
         "Automatic UKI & Limine signing with sbctl on every kernel update" => "Assinatura automática de UKI e Limine com sbctl a cada atualização do kernel",
+        "How to Activate Secure Boot" => "Como ativar o Secure Boot",
+        "Reboot into UEFI/BIOS setup (F10, F2, or Del) and open Security → Secure Boot." => "Reinicie no UEFI/BIOS (F10, F2 ou Del) e abra Security → Secure Boot.",
+        "Clear existing Secure Boot keys (enable Setup Mode), save changes, and boot into EON OS." => "Limpe as chaves atuais do Secure Boot (ative Setup Mode), salve e inicie o EON OS.",
+        "Click «Enable Secure Boot» above — EON OS will create keys, sign UKI + Limine, and enroll them." => "Clique em «Ativar Secure Boot» acima — o EON OS cria as chaves, assina UKI + Limine e as grava.",
+        "Reboot into UEFI/BIOS again and turn Secure Boot ON — future kernel updates re-sign automatically." => "Reinicie novamente no UEFI/BIOS e ligue o Secure Boot — futuras atualizações do kernel serão assinadas automaticamente.",
         _ => s,
     }
 }

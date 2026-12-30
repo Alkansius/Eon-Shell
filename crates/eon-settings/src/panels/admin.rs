@@ -768,6 +768,41 @@ fn make_dynamic_row(title: &str, subtitle: &str, trailing: &impl IsA<gtk4::Widge
     (row, s)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepPhase {
+    Done,
+    Active,
+    Pending,
+}
+
+fn sb_step_phase(state: SecureBootState, step: u8) -> StepPhase {
+    match state {
+        SecureBootState::Active => StepPhase::Done,
+        SecureBootState::ReadyToReboot => match step {
+            1..=3 => StepPhase::Done,
+            4 => StepPhase::Active,
+            _ => StepPhase::Pending,
+        },
+        SecureBootState::SetupMode => match step {
+            1..=2 => StepPhase::Done,
+            3 => StepPhase::Active,
+            _ => StepPhase::Pending,
+        },
+        SecureBootState::NeedSetupMode => match step {
+            1..=2 => StepPhase::Active,
+            _ => StepPhase::Pending,
+        },
+        SecureBootState::BiosOnly | SecureBootState::LiveSession => StepPhase::Pending,
+    }
+}
+
+const SB_GUIDE_STEPS: &[&str] = &[
+    "Reboot into UEFI/BIOS setup (F10, F2, or Del) and open Security → Secure Boot.",
+    "Clear existing Secure Boot keys (enable Setup Mode), save changes, and boot into EON OS.",
+    "Click «Enable Secure Boot» above — EON OS will create keys, sign UKI + Limine, and enroll them.",
+    "Reboot into UEFI/BIOS again and turn Secure Boot ON — future kernel updates re-sign automatically.",
+];
+
 fn build_secureboot_section() -> (Label, GtkBox) {
     let title = make_group_title("Secure Boot");
     let info = read_secureboot_info();
@@ -797,6 +832,40 @@ fn build_secureboot_section() -> (Label, GtkBox) {
         &sb_actions,
     );
 
+    let sb_guide_row = GtkBox::new(Orientation::Vertical, 6);
+    sb_guide_row.add_css_class("eon-sb-guide");
+
+    let guide_title = Label::new(Some(tr("How to Activate Secure Boot")));
+    guide_title.add_css_class("eon-sb-guide-title");
+    guide_title.set_halign(Align::Start);
+    sb_guide_row.append(&guide_title);
+
+    let mut step_widgets: Vec<(u8, Label, Label)> = Vec::with_capacity(SB_GUIDE_STEPS.len());
+    for (idx, step_key) in SB_GUIDE_STEPS.iter().enumerate() {
+        let step_num = (idx + 1) as u8;
+        let row = GtkBox::new(Orientation::Horizontal, 10);
+        row.set_valign(Align::Start);
+
+        let num_lbl = Label::new(Some(&step_num.to_string()));
+        num_lbl.add_css_class("eon-sb-step-num");
+        num_lbl.set_halign(Align::Center);
+        num_lbl.set_valign(Align::Start);
+        num_lbl.set_width_chars(2);
+        num_lbl.set_xalign(0.5);
+
+        let text_lbl = Label::new(Some(tr(step_key)));
+        text_lbl.add_css_class("eon-sb-step-text");
+        text_lbl.set_halign(Align::Start);
+        text_lbl.set_valign(Align::Center);
+        text_lbl.set_wrap(true);
+        text_lbl.set_hexpand(true);
+
+        row.append(&num_lbl);
+        row.append(&text_lbl);
+        sb_guide_row.append(&row);
+        step_widgets.push((step_num, num_lbl, text_lbl));
+    }
+
     let apply_ui = {
         let pill = sb_pill.clone();
         let st_sub = sb_status_sub.clone();
@@ -818,6 +887,26 @@ fn build_secureboot_section() -> (Label, GtkBox) {
 
             st_sub.set_text(sb_status_subtitle(cur.state));
             k_sub.set_text(&sb_keys_subtitle(cur));
+
+            for (step_num, num_lbl, text_lbl) in &step_widgets {
+                num_lbl.remove_css_class("eon-sb-step-num-active");
+                num_lbl.remove_css_class("eon-sb-step-num-done");
+                text_lbl.remove_css_class("eon-sb-step-text-active");
+                match sb_step_phase(cur.state, *step_num) {
+                    StepPhase::Done => {
+                        num_lbl.set_text("✓");
+                        num_lbl.add_css_class("eon-sb-step-num-done");
+                    }
+                    StepPhase::Active => {
+                        num_lbl.set_text(&step_num.to_string());
+                        num_lbl.add_css_class("eon-sb-step-num-active");
+                        text_lbl.add_css_class("eon-sb-step-text-active");
+                    }
+                    StepPhase::Pending => {
+                        num_lbl.set_text(&step_num.to_string());
+                    }
+                }
+            }
 
             match cur.state {
                 SecureBootState::Active | SecureBootState::ReadyToReboot => {
@@ -879,7 +968,7 @@ fn build_secureboot_section() -> (Label, GtkBox) {
         );
     });
 
-    (title, make_card(vec![sb_status_row, sb_keys_row]))
+    (title, make_card(vec![sb_status_row, sb_keys_row, sb_guide_row]))
 }
 
 pub fn build_system_panel() -> GtkBox {
@@ -1029,8 +1118,8 @@ pub fn build_system_panel() -> GtkBox {
 #[cfg(test)]
 mod tests {
     use super::{
-        SecureBootState, UpdateCheckResult, parse_secureboot_kv, parse_update_check_output,
-        resolve_overview_video_from,
+        SecureBootState, StepPhase, UpdateCheckResult, parse_secureboot_kv,
+        parse_update_check_output, resolve_overview_video_from, sb_step_phase,
     };
     use std::fs;
 
@@ -1143,5 +1232,29 @@ GitHub EON Shell commit   : unreachable (offline)
         assert_eq!(fallback.state, SecureBootState::NeedSetupMode);
         assert!(!fallback.keys_enrolled);
         assert!(fallback.uki_kver.is_empty());
+    }
+
+    #[test]
+    fn secureboot_step_phases_match_state() {
+        assert_eq!(
+            [1, 2, 3, 4].map(|s| sb_step_phase(SecureBootState::NeedSetupMode, s)),
+            [StepPhase::Active, StepPhase::Active, StepPhase::Pending, StepPhase::Pending]
+        );
+        assert_eq!(
+            [1, 2, 3, 4].map(|s| sb_step_phase(SecureBootState::SetupMode, s)),
+            [StepPhase::Done, StepPhase::Done, StepPhase::Active, StepPhase::Pending]
+        );
+        assert_eq!(
+            [1, 2, 3, 4].map(|s| sb_step_phase(SecureBootState::ReadyToReboot, s)),
+            [StepPhase::Done, StepPhase::Done, StepPhase::Done, StepPhase::Active]
+        );
+        assert_eq!(
+            [1, 2, 3, 4].map(|s| sb_step_phase(SecureBootState::Active, s)),
+            [StepPhase::Done, StepPhase::Done, StepPhase::Done, StepPhase::Done]
+        );
+        assert_eq!(
+            [1, 2, 3, 4].map(|s| sb_step_phase(SecureBootState::BiosOnly, s)),
+            [StepPhase::Pending, StepPhase::Pending, StepPhase::Pending, StepPhase::Pending]
+        );
     }
 }
