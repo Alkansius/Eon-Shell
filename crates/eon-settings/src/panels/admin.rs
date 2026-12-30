@@ -1,7 +1,9 @@
+use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -571,6 +573,315 @@ pub fn build_tutorial_panel() -> GtkBox {
     page
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecureBootState {
+    Active,
+    ReadyToReboot,
+    SetupMode,
+    NeedSetupMode,
+    BiosOnly,
+    LiveSession,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SecureBootInfo {
+    state: SecureBootState,
+    uki_kver: String,
+    last_signed: String,
+    keys_enrolled: bool,
+}
+
+fn parse_secureboot_kv(raw: &str) -> SecureBootInfo {
+    let mut state_str = "";
+    let mut uki_kver = String::new();
+    let mut last_signed = String::new();
+    let mut keys_enrolled = false;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            match k.trim() {
+                "STATE" => state_str = v.trim(),
+                "UKI_KVER" => uki_kver = v.trim().to_string(),
+                "LAST_SIGNED" => last_signed = v.trim().to_string(),
+                "KEYS_ENROLLED" => keys_enrolled = v.trim() == "1",
+                _ => {}
+            }
+        }
+    }
+
+    let state = match state_str {
+        "active" => SecureBootState::Active,
+        "ready_to_reboot" => SecureBootState::ReadyToReboot,
+        "setup_mode" => SecureBootState::SetupMode,
+        "bios_only" => SecureBootState::BiosOnly,
+        "live_session" => SecureBootState::LiveSession,
+        _ => SecureBootState::NeedSetupMode,
+    };
+
+    SecureBootInfo {
+        state,
+        uki_kver,
+        last_signed,
+        keys_enrolled,
+    }
+}
+
+fn read_efivar_flag_fs(name: &str) -> bool {
+    let path = format!("/sys/firmware/efi/efivars/{name}-8be4df61-93ca-11d2-aa0d-00e098032b8c");
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| bytes.get(4).copied())
+        .map(|b| b == 1)
+        .unwrap_or(false)
+}
+
+fn read_secureboot_info() -> SecureBootInfo {
+    if let Some(out) = run_cmd("eon-secureboot", &["status", "--kv"])
+        && !out.trim().is_empty()
+    {
+        return parse_secureboot_kv(&out);
+    }
+
+    let uefi = Path::new("/sys/firmware/efi").is_dir();
+    let installed = Path::new("/etc/eon-installed").is_file()
+        || (Path::new("/etc/alpine-release").is_file()
+            && !Path::new("/usr/share/applications/eon-installer.desktop").is_file());
+    let sb = if uefi { read_efivar_flag_fs("SecureBoot") } else { false };
+    let setup = if uefi { read_efivar_flag_fs("SetupMode") } else { false };
+
+    let mut configured = false;
+    let mut keys_enrolled = false;
+    let mut uki_kver = String::new();
+    let mut last_signed = String::new();
+
+    if let Ok(raw) = fs::read_to_string("/var/lib/eon-secureboot/state") {
+        for line in raw.lines() {
+            if let Some((k, v)) = line.trim().split_once('=') {
+                match k.trim() {
+                    "EON_SB_ENABLED" => configured = v.trim() == "1",
+                    "EON_SB_KEYS_ENROLLED" => keys_enrolled = v.trim() == "1",
+                    "EON_SB_UKI_KVER" => uki_kver = v.trim().to_string(),
+                    "EON_SB_LAST_SIGNED" => last_signed = v.trim().to_string(),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let state = if !uefi {
+        SecureBootState::BiosOnly
+    } else if !installed {
+        SecureBootState::LiveSession
+    } else if sb && configured {
+        SecureBootState::Active
+    } else if configured && keys_enrolled && !sb {
+        SecureBootState::ReadyToReboot
+    } else if setup {
+        SecureBootState::SetupMode
+    } else {
+        SecureBootState::NeedSetupMode
+    };
+
+    SecureBootInfo {
+        state,
+        uki_kver,
+        last_signed,
+        keys_enrolled,
+    }
+}
+
+fn sb_pill_label(state: SecureBootState) -> (&'static str, bool) {
+    match state {
+        SecureBootState::Active => (tr("Active"), true),
+        SecureBootState::ReadyToReboot => (tr("Ready"), true),
+        SecureBootState::SetupMode => (tr("Setup Mode"), true),
+        SecureBootState::NeedSetupMode => (tr("Disabled"), false),
+        SecureBootState::BiosOnly => (tr("BIOS Mode"), false),
+        SecureBootState::LiveSession => (tr("Live USB"), false),
+    }
+}
+
+fn sb_status_subtitle(state: SecureBootState) -> &'static str {
+    match state {
+        SecureBootState::Active => {
+            tr("UEFI Secure Boot is enforced with your EON OS keys and signed UKI")
+        }
+        SecureBootState::ReadyToReboot => {
+            tr("Keys enrolled and UKI signed — reboot and enable Secure Boot in UEFI")
+        }
+        SecureBootState::SetupMode => {
+            tr("UEFI is in Setup Mode — click Enable to create keys, sign UKI, and enroll")
+        }
+        SecureBootState::NeedSetupMode => {
+            tr("Clear Secure Boot keys in UEFI/BIOS (Setup Mode), then click Enable")
+        }
+        SecureBootState::BiosOnly => {
+            tr("Legacy BIOS detected — Secure Boot requires UEFI firmware")
+        }
+        SecureBootState::LiveSession => {
+            tr("Install EON OS to disk first to configure Secure Boot")
+        }
+    }
+}
+
+fn sb_keys_subtitle(info: &SecureBootInfo) -> String {
+    if matches!(
+        info.state,
+        SecureBootState::Active | SecureBootState::ReadyToReboot
+    ) && !info.uki_kver.is_empty()
+    {
+        if !info.last_signed.is_empty() {
+            format!("{} · {}", info.uki_kver, info.last_signed)
+        } else {
+            info.uki_kver.clone()
+        }
+    } else {
+        tr("Automatic UKI & Limine signing with sbctl on every kernel update").to_string()
+    }
+}
+
+fn make_dynamic_row(title: &str, subtitle: &str, trailing: &impl IsA<gtk4::Widget>) -> (GtkBox, Label) {
+    let row = GtkBox::new(Orientation::Horizontal, 14);
+    row.add_css_class("eon-row");
+    row.set_valign(Align::Center);
+
+    let text_col = GtkBox::new(Orientation::Vertical, 2);
+    text_col.set_hexpand(true);
+    text_col.set_valign(Align::Center);
+
+    let t = Label::new(Some(tr(title)));
+    t.add_css_class("eon-row-title");
+    t.set_halign(Align::Start);
+    t.set_wrap(true);
+    text_col.append(&t);
+
+    let s = Label::new(Some(subtitle));
+    s.add_css_class("eon-row-sub");
+    s.set_halign(Align::Start);
+    s.set_wrap(true);
+    text_col.append(&s);
+
+    row.append(&text_col);
+    trailing.set_valign(Align::Center);
+    row.append(trailing);
+    (row, s)
+}
+
+fn build_secureboot_section() -> (Label, GtkBox) {
+    let title = make_group_title("Secure Boot");
+    let info = read_secureboot_info();
+    let state_cell = Rc::new(Cell::new(info.state));
+
+    let sb_pill = Label::new(None);
+    let (sb_status_row, sb_status_sub) =
+        make_dynamic_row("UEFI Secure Boot", sb_status_subtitle(info.state), &sb_pill);
+
+    let sb_actions = GtkBox::new(Orientation::Horizontal, 8);
+    let refresh_btn = Button::with_label(tr("Refresh"));
+    refresh_btn.add_css_class("eon-btn");
+
+    let disable_btn = Button::with_label(tr("Disable"));
+    disable_btn.add_css_class("eon-btn-danger");
+
+    let primary_btn = Button::with_label(tr("Enable Secure Boot"));
+    primary_btn.add_css_class("eon-btn-primary");
+
+    sb_actions.append(&refresh_btn);
+    sb_actions.append(&disable_btn);
+    sb_actions.append(&primary_btn);
+
+    let (sb_keys_row, sb_keys_sub) = make_dynamic_row(
+        "Keys & Unified Kernel Image",
+        &sb_keys_subtitle(&info),
+        &sb_actions,
+    );
+
+    let apply_ui = {
+        let pill = sb_pill.clone();
+        let st_sub = sb_status_sub.clone();
+        let k_sub = sb_keys_sub.clone();
+        let p_btn = primary_btn.clone();
+        let d_btn = disable_btn.clone();
+        let cell = state_cell.clone();
+        move |cur: &SecureBootInfo| {
+            cell.set(cur.state);
+            let (pill_text, accent) = sb_pill_label(cur.state);
+            pill.set_text(pill_text);
+            pill.remove_css_class("eon-pill-accent");
+            pill.remove_css_class("eon-pill-muted");
+            pill.add_css_class(if accent {
+                "eon-pill-accent"
+            } else {
+                "eon-pill-muted"
+            });
+
+            st_sub.set_text(sb_status_subtitle(cur.state));
+            k_sub.set_text(&sb_keys_subtitle(cur));
+
+            match cur.state {
+                SecureBootState::Active | SecureBootState::ReadyToReboot => {
+                    p_btn.set_label(tr("Re-sign Bootloader"));
+                    p_btn.set_sensitive(true);
+                    d_btn.set_visible(true);
+                }
+                SecureBootState::SetupMode | SecureBootState::NeedSetupMode => {
+                    p_btn.set_label(tr("Enable Secure Boot"));
+                    p_btn.set_sensitive(true);
+                    d_btn.set_visible(false);
+                }
+                SecureBootState::BiosOnly | SecureBootState::LiveSession => {
+                    p_btn.set_label(tr("Enable Secure Boot"));
+                    p_btn.set_sensitive(false);
+                    d_btn.set_visible(false);
+                }
+            }
+        }
+    };
+    apply_ui(&info);
+
+    {
+        let apply_c = apply_ui;
+        refresh_btn.connect_clicked(move |_| {
+            let fresh = read_secureboot_info();
+            apply_c(&fresh);
+        });
+    }
+    {
+        let cell_c = state_cell;
+        primary_btn.connect_clicked(move |_| {
+            let subcmd = match cell_c.get() {
+                SecureBootState::Active | SecureBootState::ReadyToReboot => "sync",
+                _ => "enable",
+            };
+            spawn_detached(
+                "ptyxis",
+                &[
+                    "--title=EON OS Secure Boot",
+                    "--",
+                    "eon-secureboot",
+                    subcmd,
+                    "--pause",
+                ],
+            );
+        });
+    }
+    disable_btn.connect_clicked(|_| {
+        spawn_detached(
+            "ptyxis",
+            &[
+                "--title=EON OS Secure Boot",
+                "--",
+                "eon-secureboot",
+                "disable",
+                "--pause",
+            ],
+        );
+    });
+
+    (title, make_card(vec![sb_status_row, sb_keys_row]))
+}
+
 pub fn build_system_panel() -> GtkBox {
     let page = make_page_container();
 
@@ -659,6 +970,10 @@ pub fn build_system_panel() -> GtkBox {
     ]));
     page.append(&status_lbl);
 
+    let (sb_title, sb_card) = build_secureboot_section();
+    page.append(&sb_title);
+    page.append(&sb_card);
+
     page.append(&make_group_title("About This Device"));
     let os_name = read_os_name();
     let kernel = run_cmd("uname", &["-sr"])
@@ -713,7 +1028,10 @@ pub fn build_system_panel() -> GtkBox {
 
 #[cfg(test)]
 mod tests {
-    use super::{UpdateCheckResult, parse_update_check_output, resolve_overview_video_from};
+    use super::{
+        SecureBootState, UpdateCheckResult, parse_secureboot_kv, parse_update_check_output,
+        resolve_overview_video_from,
+    };
     use std::fs;
 
     #[test]
@@ -798,5 +1116,32 @@ GitHub EON Shell commit   : unreachable (offline)
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_all_secureboot_states() {
+        let cases = [
+            ("active", SecureBootState::Active),
+            ("ready_to_reboot", SecureBootState::ReadyToReboot),
+            ("setup_mode", SecureBootState::SetupMode),
+            ("need_setup_mode", SecureBootState::NeedSetupMode),
+            ("bios_only", SecureBootState::BiosOnly),
+            ("live_session", SecureBootState::LiveSession),
+        ];
+        for (raw_state, expected) in cases {
+            let input = format!(
+                "STATE={raw_state}\nUEFI=1\nINSTALLED=1\nSECURE_BOOT=0\nSETUP_MODE=0\nCONFIGURED=1\nKEYS_ENROLLED=1\nUKI_KVER=7.3.11-0-lts\nLAST_SIGNED=2026-12-30 10:00 UTC\n"
+            );
+            let info = parse_secureboot_kv(&input);
+            assert_eq!(info.state, expected);
+            assert_eq!(info.uki_kver, "7.3.11-0-lts");
+            assert_eq!(info.last_signed, "2026-12-30 10:00 UTC");
+            assert!(info.keys_enrolled);
+        }
+
+        let fallback = parse_secureboot_kv("");
+        assert_eq!(fallback.state, SecureBootState::NeedSetupMode);
+        assert!(!fallback.keys_enrolled);
+        assert!(fallback.uki_kver.is_empty());
     }
 }
