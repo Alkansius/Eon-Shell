@@ -1082,11 +1082,6 @@ pub fn build_system_panel() -> GtkBox {
     ];
     page.append(&make_card(rows));
 
-    if let Some(video_path) = find_overview_video_path() {
-        page.append(&make_group_title("EON Shell Overview"));
-        page.append(&build_overview_video_card(&video_path));
-    }
-
     page.append(&make_group_title("System Tools"));
     let tools = GtkBox::new(Orientation::Horizontal, 10);
 
